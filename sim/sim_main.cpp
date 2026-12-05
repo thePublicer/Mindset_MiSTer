@@ -58,6 +58,115 @@ bool read_file(const std::string &path, std::vector<uint8_t> &out) {
     return true;
 }
 
+const char *describe_floppy_geom(size_t sz) {
+    switch (sz) {
+        case 163840:  return "40x1x8 (160 KB SS)";
+        case 184320:  return "40x1x9 (180 KB SS)";
+        case 161792:
+        case 166400:
+        case 171008:
+        case 175616:
+        case 180224:
+        case 184832:
+        case 189440:  return "40x1x9 + Track 0: 10s (Vyper SS)";
+        case 204800:  return "40x1x10 (200 KB SS)";
+        case 327680:  return "40x2x8 (320 KB DS)";
+        case 368640:  return "40x2x9 (360 KB DS)";
+        case 737280:  return "80x2x9 (720 KB DS)";
+        case 1228800: return "80x2x15 (1.2 MB DS)";
+        case 1474560: return "80x2x18 (1.44 MB DS)";
+        default:      return (sz < 262144) ? "40x1x9 (auto SS)" : "40x2x9 (auto DS)";
+    }
+}
+
+bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &raw) {
+    if (imd.size() < 5 || imd[0] != 'I' || imd[1] != 'M' || imd[2] != 'D' || imd[3] != ' ')
+        return false;
+
+    size_t pos = 0;
+    while (pos < imd.size() && imd[pos] != 0x1A) pos++;
+    if (pos >= imd.size()) return false;
+    pos++; // skip 0x1A terminator
+
+    struct SectorRec {
+        uint8_t cyl, head, sec;
+        std::vector<uint8_t> data;
+    };
+    std::vector<SectorRec> sectors;
+    int max_cyl = 0, max_head = 0;
+    int trk0_spt = 0, other_spt = 0;
+
+    while (pos + 5 <= imd.size()) {
+        uint8_t cyl       = imd[pos + 1];
+        uint8_t head_byte = imd[pos + 2];
+        uint8_t nsec      = imd[pos + 3];
+        uint8_t ssize     = imd[pos + 4];
+        pos += 5;
+
+        uint8_t head = head_byte & 0x3F;
+        bool has_cmap = (head_byte & 0x80) != 0;
+        bool has_hmap = (head_byte & 0x40) != 0;
+        size_t sec_bytes = (ssize <= 6) ? (128ULL << ssize) : 512ULL;
+
+        if (pos + nsec > imd.size()) break;
+        std::vector<uint8_t> smap(imd.begin() + static_cast<ptrdiff_t>(pos),
+                                  imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
+        pos += nsec;
+        if (has_cmap) { if (pos + nsec > imd.size()) break; pos += nsec; }
+        if (has_hmap) { if (pos + nsec > imd.size()) break; pos += nsec; }
+
+        if (cyl > max_cyl) max_cyl = cyl;
+        if (head > max_head) max_head = head;
+        if (cyl == 0 && head == 0) {
+            if (nsec > trk0_spt) trk0_spt = nsec;
+        } else {
+            if (nsec > other_spt) other_spt = nsec;
+        }
+
+        for (uint8_t i = 0; i < nsec && pos < imd.size(); ++i) {
+            uint8_t stype = imd[pos++];
+            std::vector<uint8_t> buf(sec_bytes, 0x00);
+            if (stype == 0) {
+                // unavailable sector
+            } else if (stype == 1 || stype == 3 || stype == 5 || stype == 7) {
+                if (pos + sec_bytes > imd.size()) break;
+                buf.assign(imd.begin() + static_cast<ptrdiff_t>(pos),
+                           imd.begin() + static_cast<ptrdiff_t>(pos + sec_bytes));
+                pos += sec_bytes;
+            } else if (stype == 2 || stype == 4 || stype == 6 || stype == 8) {
+                if (pos >= imd.size()) break;
+                uint8_t fill = imd[pos++];
+                buf.assign(sec_bytes, fill);
+            } else {
+                break;
+            }
+            sectors.push_back({cyl, head, smap[i], std::move(buf)});
+        }
+    }
+
+    int cyls  = (max_cyl >= 40) ? 80 : 40;
+    int heads = (max_head > 0) ? 2 : 1;
+    bool vyper_t0_10 = (heads == 1 && trk0_spt == 10 && other_spt == 9);
+    int spt = vyper_t0_10 ? 9 : ((other_spt > 0) ? other_spt : ((trk0_spt > 0) ? trk0_spt : 9));
+
+    size_t total_secs = static_cast<size_t>(cyls) * static_cast<size_t>(heads) * static_cast<size_t>(spt)
+                        + (vyper_t0_10 ? 1ULL : 0ULL);
+    raw.assign(total_secs * 512ULL, 0xF6);
+
+    for (const auto &s : sectors) {
+        if (s.sec == 0) continue;
+        size_t track_idx = static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head);
+        size_t lba = track_idx * static_cast<size_t>(spt) + static_cast<size_t>(s.sec - 1);
+        if (vyper_t0_10 && track_idx > 0) lba += 1;
+        size_t dst = lba * 512ULL;
+        if (dst < raw.size()) {
+            size_t n = std::min<size_t>(512ULL, std::min(s.data.size(), raw.size() - dst));
+            std::copy_n(s.data.begin(), n, raw.begin() + static_cast<ptrdiff_t>(dst));
+        }
+    }
+    return true;
+}
+
 #ifdef USE_LIBPNG
 bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t> &rgb) {
     FILE *fp = std::fopen(path.c_str(), "wb");
@@ -317,9 +426,14 @@ int main(int argc, char **argv) {
     if (!kbd_rom_path.empty() && !read_file(kbd_rom_path, kbd_rom_data)) return 1;
     for (int d = 0; d < 2; ++d) {
         if (!floppy_path[d].empty()) {
-            if (!read_file(floppy_path[d], floppy_data[d])) return 1;
-            std::printf("Mounted Floppy %c: %s (%zu bytes)\n",
-                        'A' + d, floppy_path[d].c_str(), floppy_data[d].size());
+            std::vector<uint8_t> raw_in;
+            if (!read_file(floppy_path[d], raw_in)) return 1;
+            bool was_imd = decode_imd_to_raw(raw_in, floppy_data[d]);
+            if (!was_imd) floppy_data[d] = std::move(raw_in);
+            std::printf("Mounted Floppy %c: %s (%zu bytes%s, %s)\n",
+                        'A' + d, floppy_path[d].c_str(), floppy_data[d].size(),
+                        was_imd ? " decoded from IMD" : "",
+                        describe_floppy_geom(floppy_data[d].size()));
         }
     }
 

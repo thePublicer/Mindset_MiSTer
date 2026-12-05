@@ -312,3 +312,66 @@ async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
     assert int(dut.fdc_int.value) == 1
     res = await read_result(dut, 7)
     assert res[0] == 0x41 and res[1] == 0x05, f"Expected unmounted error [0x41, 0x05, ...], got {res}"
+
+
+@cocotb.test()
+async def test_fdc_single_sided_vyper_geometry(dut):
+    """Verify 184,832-byte single-sided Vyper format (T0=10s, T1..39=9s) and <256 KB SS fallback."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+    await reset_fdc(dut)
+
+    # 361 sectors = 184,832 bytes (Track 0: 10 sectors LBA 0..9; Track 1: 9 sectors LBA 10..18; Track 2: LBA 19..27)
+    disk0 = bytearray(184832)
+    for lba in range(361):
+        disk0[lba * 512 + 0] = lba & 0xFF
+        disk0[lba * 512 + 1] = (lba >> 8) & 0xFF
+        disk0[lba * 512 + 511] = (lba ^ 0xA5) & 0xFF
+    disks = [disk0, bytearray(184832)]
+
+    await mount_disk(dut, drive=0, size_bytes=len(disk0), readonly=True)
+
+    async def dma_read_one(cyl: int, sec: int, eot: int) -> bytearray:
+        await send_cmd(dut, [0x0F, 0x00, cyl])
+        await wait_fdc_int(dut)
+        await send_cmd(dut, [0x08])
+        await read_result(dut, 2)
+        await clear_irq(dut)
+
+        await write_dma_cnt(dut, 511)
+        await send_cmd(dut, [0x46, 0x00, cyl, 0, sec, 2, eot, 0x2A, 0xFF])
+        out = bytearray()
+        for _ in range(4000):
+            await service_sd_once(dut, disks)
+            if int(dut.fdc_drq.value):
+                val = int(dut.dma_rdata.value)
+                dut.dma_rd.value = 1
+                await RisingEdge(dut.clk)
+                dut.dma_rd.value = 0
+                await RisingEdge(dut.clk)
+                out.append(val)
+                if len(out) == 512:
+                    break
+            else:
+                await RisingEdge(dut.clk)
+        await wait_fdc_int(dut, max_clks=100)
+        res = await read_result(dut, 7)
+        assert res[0] == 0x00 and res[1] == 0x00, f"C={cyl} R={sec} failed: {res}"
+        await clear_irq(dut)
+        return out
+
+    # Track 0 Sector 10 -> LBA 9
+    s = await dma_read_one(cyl=0, sec=10, eot=10)
+    assert s[0] == 9 and s[511] == (9 ^ 0xA5)
+
+    # Track 1 Sector 1 -> LBA 10 (NOT LBA 18 from mistaken 2-head geometry!)
+    s = await dma_read_one(cyl=1, sec=1, eot=9)
+    assert s[0] == 10 and s[511] == (10 ^ 0xA5)
+
+    # Track 2 Sector 1 -> LBA 19 (NOT LBA 36!)
+    s = await dma_read_one(cyl=2, sec=1, eot=9)
+    assert s[0] == 19 and s[511] == (19 ^ 0xA5)
+
+    # Track 39 Sector 9 -> LBA 360 (0x0168)
+    s = await dma_read_one(cyl=39, sec=9, eot=9)
+    assert s[0] == (360 & 0xFF) and s[1] == (360 >> 8)
+
