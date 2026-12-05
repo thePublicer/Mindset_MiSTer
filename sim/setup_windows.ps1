@@ -2,8 +2,10 @@
 .SYNOPSIS
     Sets up Mindset MiSTer FPGA Simulation & Verification on Windows using MSYS2 (UCRT64).
 .DESCRIPTION
-    Installs Verilator, MinGW-w64 GCC, GNU Make, libpng, pkgconf, Python, pytest, Pillow,
-    and cocotb (<2) inside MSYS2 UCRT64 so `.\sim\run_sim.ps1 test` works from PowerShell.
+    Installs Verilator, MinGW-w64 GCC, GNU Make, libpng, pkgconf, Python, pytest, and Pillow
+    inside MSYS2 UCRT64 so `.\sim\run_sim.ps1 test` works directly from PowerShell.
+    (For cocotb VPI unit tests on Windows, use WSL2, since upstream cocotb builds
+    libcocotbvpi_verilator on POSIX platforms only.)
 .PARAMETER Msys2Root
     Path to the MSYS2 installation (default: $env:MSYS2_ROOT or C:\msys64).
 #>
@@ -24,7 +26,7 @@ if (-not (Test-Path $BashExe)) {
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
-Write-Host "==> Installing MSYS2 UCRT64 packages (Verilator, GCC, Make, Python, libpng)..." -ForegroundColor Green
+Write-Host "==> Installing MSYS2 UCRT64 packages (Verilator, GCC, Make, Python, pytest, Pillow, libpng)..." -ForegroundColor Green
 $env:MSYSTEM = "UCRT64"
 $env:CHERE_INVOKING = "1"
 
@@ -37,21 +39,10 @@ pacman -S --needed --noconfirm \
     mingw-w64-ucrt-x86_64-gcc \
     mingw-w64-ucrt-x86_64-verilator \
     mingw-w64-ucrt-x86_64-python \
-    mingw-w64-ucrt-x86_64-python-pip \
     mingw-w64-ucrt-x86_64-python-pillow \
     mingw-w64-ucrt-x86_64-python-pytest \
     mingw-w64-ucrt-x86_64-libpng \
     mingw-w64-ucrt-x86_64-pkgconf
-
-echo "==> Creating Windows UCRT64 virtual environment (.venv-win)..."
-python3 -m venv --system-site-packages .venv-win
-if [ -x .venv-win/bin/python ]; then
-    VENV_PY=.venv-win/bin/python
-else
-    VENV_PY=.venv-win/Scripts/python.exe
-fi
-"$VENV_PY" -m pip install --upgrade pip
-"$VENV_PY" -m pip install "cocotb<2"
 "@
     if ($LASTEXITCODE -ne 0) {
         throw "MSYS2 setup failed with exit code $LASTEXITCODE"
@@ -61,7 +52,7 @@ fi
 }
 
 Write-Host ""
-Write-Host "Setup complete! Run the simulation & verification suite from PowerShell:" -ForegroundColor Green
+Write-Host "Setup complete! Run simulation & verification from PowerShell:" -ForegroundColor Green
 Write-Host "  .\sim\run_sim.ps1 test" -ForegroundColor Cyan
-Write-Host "Or build and run the standalone simulator:" -ForegroundColor Green
+Write-Host "Or build the standalone Windows simulator (sim\build\Vmindset_top.exe):" -ForegroundColor Green
 Write-Host "  .\sim\run_sim.ps1 sim" -ForegroundColor Cyan

@@ -118,7 +118,7 @@ define check_xml
 	@$(PYTHON) -c "import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); fails = root.findall('.//failure') + root.findall('.//error'); sys.exit(1 if fails else 0)" $(1)
 endef
 
-.PHONY: all lint sim test test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame clean
+.PHONY: all lint sim test test-native test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame clean
 
 all: lint sim
 
@@ -176,7 +176,15 @@ test-cpu:
 test-frame: sim
 	$(PYTHON) -m pytest -q tests/test_top_frame.py
 
+test-native: lint test-frame
+
+ifeq ($(IS_WINDOWS),1)
+test: lint test-frame
+	@echo "Note: Native Windows MSYS2 ran Verilator lint, Vmindset_top.exe build, and pytest frame/blitter tests."
+	@echo "      For cocotb VPI unit tests on Windows (upstream cocotb builds libcocotbvpi_verilator on POSIX only), use WSL2."
+else
 test: lint test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame
+endif
 
 clean:
 	rm -rf $(BUILD_DIR) sim_build results.xml *.vcd *.png

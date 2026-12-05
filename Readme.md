@@ -54,14 +54,23 @@ open("boot.rom", "wb").write(out)
 
 ## Simulation & Verification (Linux, macOS & Windows)
 
-The Verilator + cocotb + pytest simulation and verification suite runs natively on **Linux**, **macOS** (Apple Silicon & Intel via Homebrew), and **Windows** (MSYS2 UCRT64 or WSL2). `libpng` is auto-detected via `pkg-config` and falls back to a built-in zero-dependency PNG writer when unavailable (`USE_LIBPNG=0`).
+The simulation and verification suite supports **Linux**, **macOS** (Apple Silicon & Intel via Homebrew), and **Windows** (native **MSYS2 UCRT64** or **WSL2**). `libpng` is auto-detected via `pkg-config` and falls back to a built-in zero-dependency PNG writer when unavailable (`USE_LIBPNG=0`).
 
-### Linux (Ubuntu / Debian)
+| Platform | Verilator Lint (`-Wall`) | Headless C++ Simulator (`Vmindset_top`) | End-to-End Frame & Blitter Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
+| --- | :---: | :---: | :---: | :---: |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes | Yes (22 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes | Yes (22 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes | Yes (22 tests) |
+
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes the end-to-end 80186/VDP/GCP `pytest` frame tests.*
+
+### Linux (Ubuntu / Debian) & Windows WSL2
 
 ```bash
 sudo apt-get install -y verilator libpng-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
-pip install "cocotb<2" pytest pillow
+pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
 # Run full verification suite (lint + all 24 unit/system/frame tests)
 make -C sim test
@@ -75,7 +84,7 @@ source .venv/bin/activate
 make -C sim test
 ```
 
-### Windows (MSYS2 UCRT64 — Native PowerShell)
+### Windows (Native MSYS2 UCRT64 via PowerShell)
 
 1. Install [MSYS2](https://www.msys2.org/) (e.g. `winget install --id MSYS2.MSYS2 -e`).
 2. Run the setup and verification scripts from PowerShell:
@@ -84,8 +93,6 @@ make -C sim test
 .\sim\setup_windows.ps1
 .\sim\run_sim.ps1 test
 ```
-
-*(Alternatively, on Windows with **WSL2**, follow the Linux instructions above.)*
 
 ### Individual Targets & Standalone Simulator
 
