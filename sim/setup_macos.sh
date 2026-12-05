@@ -14,8 +14,8 @@ if ! command -v brew >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "==> Installing Verilator, Python, libpng, pkg-config, and ccache via Homebrew..."
-brew install verilator python libpng pkg-config ccache
+echo "==> Installing Verilator, Python, libpng, SDL2, pkg-config, and ccache via Homebrew..."
+brew install verilator python libpng sdl2 pkg-config ccache
 
 # Ensure Homebrew prefix binaries (Apple Silicon / Intel) take precedence
 BREW_PREFIX="$(brew --prefix)"

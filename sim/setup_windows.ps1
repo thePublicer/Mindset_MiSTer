@@ -26,7 +26,7 @@ if (-not (Test-Path $BashExe)) {
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
-Write-Host "==> Installing MSYS2 UCRT64 packages (Verilator, GCC, Make, Python, pytest, Pillow, libpng)..." -ForegroundColor Green
+Write-Host "==> Installing MSYS2 UCRT64 packages (Verilator, GCC, Make, Python, pytest, Pillow, libpng, SDL2)..." -ForegroundColor Green
 $env:MSYSTEM = "UCRT64"
 $env:CHERE_INVOKING = "1"
 
@@ -42,6 +42,7 @@ pacman -S --needed --noconfirm \
     mingw-w64-ucrt-x86_64-python-pillow \
     mingw-w64-ucrt-x86_64-python-pytest \
     mingw-w64-ucrt-x86_64-libpng \
+    mingw-w64-ucrt-x86_64-SDL2 \
     mingw-w64-ucrt-x86_64-pkgconf
 "@
     if ($LASTEXITCODE -ne 0) {

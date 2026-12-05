@@ -68,11 +68,11 @@ The simulation and verification suite supports **Linux**, **macOS** (Apple Silic
 ### Linux (Ubuntu / Debian) & Windows WSL2
 
 ```bash
-sudo apt-get install -y verilator libpng-dev pkg-config python3-venv
+sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 24 unit/system/frame tests)
+# Run full verification suite (lint + all 25 unit/system/frame/SDL2 tests)
 make -C sim test
 ```
 
@@ -94,22 +94,46 @@ make -C sim test
 .\sim\run_sim.ps1 test
 ```
 
-### Individual Targets & Standalone Simulator
+### Interactive Real-Time SDL2 Simulator (Video, Audio & Input)
+
+When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` includes a real-time SDL2 window (`752×480` RGB24), 48 kHz stereo PCM audio output from the Mindset sound MCUs, and live keyboard, mouse, and gamepad/joystick input:
+
+```bash
+# Build simulator optimized for interactive speed (TRACE=0 disables VCD overhead)
+make -C sim clean && make -C sim sim TRACE=0
+
+# Launch real-time SDL2 window with Mindset ROMs and a boot floppy
+# (On Windows MSYS2, run ./sim/build/Vmindset_top.exe)
+./sim/build/Vmindset_top --gui --scale 2 \
+  --bios boot.rom \
+  --floppy-a dos.img
+```
+
+**SDL2 Options & Controls**:
+- `--gui` (or `--sdl`): Open real-time SDL2 video/audio/input window
+- `--scale <N>`: Initial integer window scale (resizable with aspect lock)
+- `--no-audio` / `--audio-rate <Hz>`: Mute/disable audio or pick sample rate (default `48000`)
+- `--mouse-grab`: Capture mouse on startup
+- **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
+- **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
+- **Gamepad / Joystick**: Hot-pluggable SDL2 GameController / USB Joystick mapped to Mindset Joystick (`D-Pad` / Left Stick + `A`/`X` = Button 1, `B`/`Y` = Button 2)
+- **Simulator Hotkeys**: `Ctrl+Shift+F` (fullscreen), `Ctrl+Shift+M` (mute audio), `Ctrl+Shift+R` (hard reset), `Ctrl+Shift+S` (save PNG snapshot), `Ctrl+Shift+Q` (quit)
+
+### Individual Targets & Headless CLI
 
 ```bash
 # Lint all RTL with Verilator (-Wall)
 make -C sim lint
 
-# Build headless Verilator C++ simulator (supports ROMs, floppies, PNG screenshots, VCD traces)
+# Build Verilator C++ simulator (supports ROMs, floppies, SDL2 GUI, PNG screenshots, VCD traces)
 make -C sim sim
 
-# Run full verification suite (lint + clocks + 80186 PCB + VDP + GCP + MCS-48/UPI-41 + Sound + Kbd + FDC + RS-232 + CPU + PNG frames)
+# Run full verification suite (lint + clocks + 80186 PCB + VDP + GCP + MCS-48/UPI-41 + Sound + Kbd + FDC + RS-232 + CPU + PNG/SDL2 frames)
 make -C sim test
 ```
 
-Running the C++ simulator directly with real Mindset ROMs and a boot floppy:
+Running headless (e.g. for automated screenshot/VCD capture):
 ```bash
-# Linux / macOS (on Windows MSYS2, use ./sim/build/Vmindset_top.exe)
 ./sim/build/Vmindset_top \
   --bios boot.rom \
   --floppy-a dos.img \

@@ -266,3 +266,54 @@ def test_cpu_gcp_vdp_blitted_sprite(tmp_path):
     assert img.getpixel((4, 0)) == blue
     assert img.getpixel((6, 0)) == red
     assert img.getpixel((8, 0)) == blue
+
+
+def test_sdl2_gui_mode(tmp_path):
+    """Verify SDL2 --gui pipeline (window/texture/audio/event loop) via SDL dummy drivers
+    when built with SDL2, or clean error reporting when built with USE_SDL2=0."""
+    import os
+
+    help_res = subprocess.run(
+        [str(SIM_BIN), "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    bios_path = tmp_path / "vdp_bars_gui.rom"
+    png_path = tmp_path / "frame_gui.png"
+    bios_path.write_bytes(build_vdp_test_rom())
+
+    env = os.environ.copy()
+    env["SDL_VIDEODRIVER"] = "dummy"
+    env["SDL_AUDIODRIVER"] = "dummy"
+
+    if "built with SDL2 support" in help_res.stdout:
+        res = subprocess.run(
+            [
+                str(SIM_BIN),
+                "--gui",
+                "--scale", "1",
+                "--bios", str(bios_path),
+                "--frames", "2",
+                "--screenshot", str(png_path),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "halted=1" in res.stdout, res.stdout
+        img = Image.open(png_path)
+        assert img.size == (752, 480)
+        assert img.getpixel((10, 10)) == (rgb3_to_8(1), rgb3_to_8(2), rgb3_to_8(3))
+        assert img.getpixel((51, 37)) == (rgb3_to_8(0), rgb3_to_8(5), rgb3_to_8(0))
+    else:
+        res = subprocess.run(
+            [str(SIM_BIN), "--gui"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0
+        assert "without SDL2" in res.stderr

@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Verilator and libpng
+      - name: Install Verilator, libpng, and SDL2
         run: |
           sudo apt-get update
-          sudo apt-get install -y verilator libpng-dev pkg-config
+          sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config
 
       - name: Set up Python environment
         uses: actions/setup-python@v5
@@ -28,13 +28,13 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install "cocotb<2" pytest pillow
 
-      - name: Run full verification suite (with libpng)
+      - name: Run full verification suite (with libpng & SDL2)
         run: make -C sim test
 
-      - name: Verify built-in zero-dependency PNG writer
+      - name: Verify zero-dependency headless build (USE_LIBPNG=0 USE_SDL2=0)
         run: |
           make -C sim clean
-          make -C sim sim test-frame USE_LIBPNG=0
+          make -C sim sim test-frame USE_LIBPNG=0 USE_SDL2=0
 
   macos:
     name: macOS (Apple Silicon)
@@ -42,8 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Verilator and libpng via Homebrew
-        run: brew install verilator libpng pkg-config
+      - name: Install Verilator, libpng, and SDL2 via Homebrew
+        run: brew install verilator libpng sdl2 pkg-config
 
       - name: Set up Python environment
         uses: actions/setup-python@v5
@@ -55,13 +55,13 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install cocotb pytest pillow
 
-      - name: Run full verification suite (with libpng)
+      - name: Run full verification suite (with libpng & SDL2)
         run: make -C sim test
 
-      - name: Verify built-in zero-dependency PNG writer
+      - name: Verify zero-dependency headless build (USE_LIBPNG=0 USE_SDL2=0)
         run: |
           make -C sim clean
-          make -C sim sim test-frame USE_LIBPNG=0
+          make -C sim sim test-frame USE_LIBPNG=0 USE_SDL2=0
 
   windows:
     name: Windows (MSYS2 UCRT64)
@@ -85,12 +85,13 @@ jobs:
             mingw-w64-ucrt-x86_64-python-pillow
             mingw-w64-ucrt-x86_64-python-pytest
             mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-pkgconf
 
-      - name: Run Windows lint, Vmindset_top.exe build, and frame/blitter verification (with libpng)
+      - name: Run Windows lint, Vmindset_top.exe build, and frame/SDL2 verification
         run: make -C sim test
 
-      - name: Verify built-in zero-dependency PNG writer on Windows
+      - name: Verify zero-dependency headless build on Windows (USE_LIBPNG=0 USE_SDL2=0)
         run: |
           make -C sim clean
-          make -C sim sim test-frame USE_LIBPNG=0
+          make -C sim sim test-frame USE_LIBPNG=0 USE_SDL2=0

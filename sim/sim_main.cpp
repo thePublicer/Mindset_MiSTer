@@ -27,7 +27,12 @@
 #endif
 #include "Vmindset_top.h"
 #include "verilated.h"
+#ifdef USE_TRACE
 #include "verilated_vcd_c.h"
+#endif
+#ifdef USE_SDL2
+#include "sdl_frontend.hpp"
+#endif
 
 static uint64_t g_sim_time = 0;
 double sc_time_stamp() { return static_cast<double>(g_sim_time); }
@@ -200,10 +205,16 @@ int main(int argc, char **argv) {
     std::string screenshot_path;
     std::string trace_path;
     uint64_t max_cycles = 100000;
+    bool cycles_explicit = false;
     int max_frames = 0;
     bool stop_on_hlt = false;
     bool log_io = false;
     bool stereo_en = true;
+    bool gui_mode = false;
+    int gui_scale = 1;
+    bool enable_audio = true;
+    int audio_rate = 48000;
+    bool grab_mouse = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -225,8 +236,19 @@ int main(int argc, char **argv) {
             floppy_path[1] = argv[++i];
         } else if (arg == "--no-stereo") {
             stereo_en = false;
+        } else if (arg == "--gui" || arg == "--sdl") {
+            gui_mode = true;
+        } else if (arg == "--scale" && i + 1 < argc) {
+            gui_scale = std::atoi(argv[++i]);
+        } else if (arg == "--no-audio") {
+            enable_audio = false;
+        } else if (arg == "--audio-rate" && i + 1 < argc) {
+            audio_rate = std::atoi(argv[++i]);
+        } else if (arg == "--mouse-grab") {
+            grab_mouse = true;
         } else if (arg == "--cycles" && i + 1 < argc) {
             max_cycles = std::strtoull(argv[++i], nullptr, 0);
+            cycles_explicit = true;
         } else if (arg == "--frames" && i + 1 < argc) {
             max_frames = std::atoi(argv[++i]);
         } else if (arg == "--screenshot" && i + 1 < argc) {
@@ -241,11 +263,34 @@ int main(int argc, char **argv) {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>] [--no-stereo]\n"
+                      << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
-                      << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io]\n";
+                      << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io]\n"
+#ifdef USE_SDL2
+                      << "\nSDL2 GUI Controls (built with SDL2 support):\n"
+                      << "  Click window    Capture mouse for Mindset mouse input\n"
+                      << "  Right Ctrl      Release captured mouse (or Ctrl+Shift+G)\n"
+                      << "  Ctrl+Shift+F    Toggle fullscreen\n"
+                      << "  Ctrl+Shift+M    Toggle audio mute\n"
+                      << "  Ctrl+Shift+R    Hard reset Mindset\n"
+                      << "  Ctrl+Shift+S    Save PNG screenshot (mindset_snap_NNNN.png)\n"
+                      << "  Ctrl+Shift+Q    Quit simulator\n"
+#else
+                      << "\nNote: Built without SDL2 (USE_SDL2=0). Rebuild with SDL2 installed for --gui.\n"
+#endif
+                      ;
             return 0;
         }
     }
+
+#ifndef USE_SDL2
+    if (gui_mode) {
+        std::cerr << "Error: --gui requested, but Vmindset_top was built without SDL2.\n"
+                  << "Install SDL2 (libsdl2-dev / brew install sdl2 / mingw-w64-ucrt-x86_64-SDL2)\n"
+                  << "and rebuild with `make -C sim clean && make -C sim sim`.\n";
+        return 1;
+    }
+#endif
 
     // Build BIOS, MCU ROM, and floppy images
     std::vector<uint8_t> bios_data, sys_rom_data, snd_rom_data, kbd_rom_data;
@@ -269,7 +314,17 @@ int main(int argc, char **argv) {
         if (!floppy_path[d].empty() && !read_file(floppy_path[d], floppy_data[d])) return 1;
     }
 
+#ifdef USE_SDL2
+    mindset_sdl::SdlFrontend sdl;
+    if (gui_mode) {
+        if (!sdl.init(FRAME_W, FRAME_H, gui_scale, enable_audio, audio_rate, grab_mouse)) {
+            return 1;
+        }
+    }
+#endif
+
     Vmindset_top top;
+#ifdef USE_TRACE
     VerilatedVcdC *tfp = nullptr;
     if (!trace_path.empty()) {
         Verilated::traceEverOn(true);
@@ -277,16 +332,25 @@ int main(int argc, char **argv) {
         top.trace(tfp, 99);
         tfp->open(trace_path.c_str());
     }
+#else
+    if (!trace_path.empty()) {
+        std::cerr << "Warning: --trace ignored because simulator was built with TRACE=0.\n";
+    }
+#endif
 
     g_sim_time = 0;
     auto tick = [&]() {
         top.clk_sys = 0;
         top.eval();
+#ifdef USE_TRACE
         if (tfp) tfp->dump(g_sim_time);
+#endif
         g_sim_time++;
         top.clk_sys = 1;
         top.eval();
+#ifdef USE_TRACE
         if (tfp) tfp->dump(g_sim_time);
+#endif
         g_sim_time++;
     };
 
@@ -332,6 +396,19 @@ int main(int argc, char **argv) {
         tick();
     };
 
+    auto mount_floppies = [&]() {
+        for (int d = 0; d < 2; ++d) {
+            if (!floppy_data[d].empty()) {
+                top.img_size = static_cast<uint64_t>(floppy_data[d].size());
+                top.img_readonly = 0;
+                top.img_mounted = (1U << d);
+                tick();
+                top.img_mounted = 0;
+                tick();
+            }
+        }
+    };
+
     // Load ROMs via ioctl_download while in reset
     load_rom(0, bios_data);
     load_rom(1, sys_rom_data);
@@ -341,16 +418,7 @@ int main(int argc, char **argv) {
     // Release reset and mount any floppy images
     top.reset = 0;
     tick();
-    for (int d = 0; d < 2; ++d) {
-        if (!floppy_data[d].empty()) {
-            top.img_size = static_cast<uint64_t>(floppy_data[d].size());
-            top.img_readonly = 0;
-            top.img_mounted = (1U << d);
-            tick();
-            top.img_mounted = 0;
-            tick();
-        }
-    }
+    mount_floppies();
 
     // Virtual SD sector state machine for floppy A & B
     int sd_active_drv = -1;
@@ -368,6 +436,15 @@ int main(int argc, char **argv) {
     bool prev_de = false;
     bool prev_vs = false;
     int frames_done = 0;
+#ifdef USE_SDL2
+    int snap_index = 1;
+    uint16_t ps2_key_reg = 0;
+    uint32_t ps2_mouse_reg = 0;
+    int input_cooldown = 0;
+#endif
+
+    // In --gui mode with neither --cycles nor --frames, run indefinitely until window closes
+    const bool unlimited = gui_mode && !cycles_explicit && (max_frames == 0);
 
     // If --frames was given without an explicit huge --cycles, ensure enough cycles
     if (max_frames > 0 && max_cycles < static_cast<uint64_t>(max_frames + 1) * 910ULL * 525ULL) {
@@ -375,7 +452,64 @@ int main(int argc, char **argv) {
     }
 
     uint64_t cycles = 0;
-    for (; cycles < max_cycles; ++cycles) {
+    for (; unlimited || cycles < max_cycles; ++cycles) {
+#ifdef USE_SDL2
+        if (gui_mode) {
+            if ((cycles & 0xFFFULL) == 0) {
+                sdl.poll_events();
+                top.joystick_0 = sdl.read_joystick();
+                if (sdl.quit_requested) break;
+                if (sdl.reset_requested) {
+                    sdl.reset_requested = false;
+                    top.reset = 1;
+                    for (int i = 0; i < 8; ++i) tick();
+                    top.reset = 0;
+                    tick();
+                    mount_floppies();
+                    sd_active_drv = -1;
+                    top.sd_ack = 0;
+                    px = 0;
+                    py = 0;
+                }
+                if (sdl.screenshot_requested) {
+                    sdl.screenshot_requested = false;
+                    char snap_name[64];
+                    std::snprintf(snap_name, sizeof(snap_name), "mindset_snap_%04d.png", snap_index++);
+                    const auto &out_fb = have_frame ? completed_fb : fb;
+                    if (write_png(snap_name, FRAME_W, FRAME_H, out_fb)) {
+                        std::printf("Saved screenshot: %s\n", snap_name);
+                    }
+                }
+            }
+
+            if (input_cooldown > 0) {
+                input_cooldown--;
+            } else {
+                bool sent = false;
+                if (sdl.pop_ps2_key(ps2_key_reg)) {
+                    top.ps2_key = ps2_key_reg;
+                    sent = true;
+                }
+                if (sdl.pop_ps2_mouse(ps2_mouse_reg)) {
+                    top.ps2_mouse = ps2_mouse_reg;
+                    sent = true;
+                }
+                if (sent) input_cooldown = 16;
+            }
+
+            if ((cycles & 0xFFFFULL) == 0) {
+                if (sdl.should_present_periodic(50)) {
+                    sdl.present_frame(have_frame ? completed_fb : fb, false);
+                }
+                sdl.update_title_if_due(
+                    cycles,
+                    top.led_red != 0, top.led_yellow != 0, top.led_green != 0,
+                    top.led_fdd0 != 0, top.led_fdd1 != 0
+                );
+            }
+        }
+#endif
+
         // Service virtual floppy SD requests (512-byte sectors)
         top.sd_buff_wr = 0;
         if (sd_active_drv < 0) {
@@ -425,6 +559,13 @@ int main(int argc, char **argv) {
 
         tick();
 
+#ifdef USE_SDL2
+        if (gui_mode) {
+            sdl.push_audio_tick(static_cast<int16_t>(top.audio_l),
+                                static_cast<int16_t>(top.audio_r));
+        }
+#endif
+
         if (log_io) {
             if (top.dbg_io_wr) {
                 std::printf("[cyc %llu] IO WR [%04X] = %04X\n",
@@ -446,6 +587,11 @@ int main(int argc, char **argv) {
                     completed_fb = fb;
                     have_frame = true;
                     frames_done++;
+#ifdef USE_SDL2
+                    if (gui_mode) {
+                        sdl.present_frame(completed_fb, true);
+                    }
+#endif
                 }
                 px = 0;
                 py = 0;
@@ -475,20 +621,31 @@ int main(int argc, char **argv) {
         }
     }
 
+#ifdef USE_SDL2
+    if (gui_mode) {
+        sdl.flush_audio();
+        sdl.shutdown();
+    }
+#endif
+
     if (!screenshot_path.empty()) {
         const auto &out_fb = have_frame ? completed_fb : fb;
         if (!write_png(screenshot_path, FRAME_W, FRAME_H, out_fb)) {
+#ifdef USE_TRACE
             if (tfp) { tfp->close(); delete tfp; }
+#endif
             return 1;
         }
         std::printf("Saved screenshot: %s (%dx%d, frames=%d)\n",
                     screenshot_path.c_str(), FRAME_W, FRAME_H, frames_done);
     }
 
+#ifdef USE_TRACE
     if (tfp) {
         tfp->close();
         delete tfp;
     }
+#endif
 
     std::printf("Simulation finished: %llu cycles, %d frames, halted=%d\n",
                 static_cast<unsigned long long>(cycles), frames_done, (int)top.dbg_cpu_halted);

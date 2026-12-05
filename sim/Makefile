@@ -20,6 +20,8 @@ BUILD_DIR  := build
 VERILATOR  ?= verilator
 PYTHON     ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 USE_LIBPNG ?= auto
+USE_SDL2   ?= auto
+TRACE      ?= 1
 
 # Auto-detect libpng via pkg-config; fall back to built-in zero-dependency PNG writer
 ifeq ($(USE_LIBPNG),auto)
@@ -35,6 +37,32 @@ else
   PNG_CFLAGS  :=
   PNG_LDFLAGS :=
 endif
+
+# Auto-detect SDL2 via pkg-config for real-time video, audio, and input (--gui)
+ifeq ($(USE_SDL2),auto)
+  HAVE_SDL2 := $(shell pkg-config --exists sdl2 2>/dev/null && echo 1 || echo 0)
+else
+  HAVE_SDL2 := $(USE_SDL2)
+endif
+
+ifeq ($(HAVE_SDL2),1)
+  SDL2_CFLAGS  := -DUSE_SDL2 -DSDL_MAIN_HANDLED $(shell pkg-config --cflags sdl2)
+  SDL2_LDFLAGS := $(shell pkg-config --libs sdl2)
+else
+  SDL2_CFLAGS  :=
+  SDL2_LDFLAGS :=
+endif
+
+ifeq ($(TRACE),1)
+  TRACE_VFLAGS := --trace
+  TRACE_CFLAGS := -DUSE_TRACE
+else
+  TRACE_VFLAGS :=
+  TRACE_CFLAGS :=
+endif
+
+SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS)
+SIM_LDFLAGS := $(strip $(PNG_LDFLAGS) $(SDL2_LDFLAGS))
 
 SIM_BIN := $(BUILD_DIR)/Vmindset_top$(EXEEXT)
 
@@ -125,14 +153,14 @@ all: lint sim
 lint:
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module mindset_top $(CORE_SRCS)
 
-$(SIM_BIN): $(CORE_SRCS) sim_main.cpp
+$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp
 	@mkdir -p $(BUILD_DIR)
-	$(VERILATOR) --cc --exe --build --trace -j 0 \
+	$(VERILATOR) --cc --exe --build $(TRACE_VFLAGS) -j 0 \
 		--Mdir $(BUILD_DIR) \
 		--top-module mindset_top \
 		$(VFLAGS) \
-		-CFLAGS "-O2 $(PNG_CFLAGS)" \
-		$(if $(strip $(PNG_LDFLAGS)),-LDFLAGS "$(PNG_LDFLAGS)") \
+		-CFLAGS "$(SIM_CFLAGS)" \
+		$(if $(SIM_LDFLAGS),-LDFLAGS "$(SIM_LDFLAGS)") \
 		$(CORE_SRCS) sim_main.cpp
 
 sim: $(SIM_BIN)
