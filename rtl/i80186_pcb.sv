@@ -601,9 +601,9 @@ module i80186_pcb (
 
                 if (pic_ack_mask == 8'h01) begin
                     case (pic_vector)
-                        8'h08: intr_status[0] <= 1'b0;
-                        8'h12: intr_status[1] <= 1'b0;
-                        8'h13: intr_status[2] <= 1'b0;
+                        8'h08: intr_status[0] <= tmr_irq_pulse[0];
+                        8'h12: intr_status[1] <= tmr_irq_pulse[1];
+                        8'h13: intr_status[2] <= tmr_irq_pulse[2];
                         default: ;
                     endcase
                 end else if (pic_ack_mask[2]) begin

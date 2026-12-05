@@ -272,3 +272,62 @@ async def test_pcb_dma_mem_and_io_unaligned(dut):
     assert bytes(mem[0x0301:0x0304]) == bytes([0xAA, 0xBB, 0xCC])
 
     responder_task.cancel()
+
+
+@cocotb.test()
+async def test_pcb_all_three_timers_and_alt_mode(dut):
+    """Verify Timer 0 (0x08), Timer 1 (0x12), Timer 2 (0x13) IRQs, MC clear, and ALT/RIU."""
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
+    await reset_pcb(dut)
+
+    # Unmask Timer group at priority 1
+    await pcb_write(dut, 0x32, 0x0001)
+
+    # Timer 1: ALT=1, CONT=1, INT=1, EN+INH (0xE003), MAXA=2, MAXB=5
+    await pcb_write(dut, 0x58, 0)
+    await pcb_write(dut, 0x5A, 2)
+    await pcb_write(dut, 0x5C, 5)
+    await pcb_write(dut, 0x5E, 0xE003)
+
+    dut.ce_6m.value = 1
+    got_irq = False
+    for _ in range(20):
+        await RisingEdge(dut.clk)
+        if int(dut.cpu_intr.value):
+            got_irq = True
+            break
+    dut.ce_6m.value = 0
+    await RisingEdge(dut.clk)
+
+    assert got_irq, "Timer 1 ALT MAXA did not fire IRQ"
+    vec = await cpu_inta_pulse(dut)
+    assert vec == 0x12, f"Expected Timer 1 vec 0x12, got 0x{vec:02X}"
+    t1con = await pcb_read(dut, 0x5E)
+    assert (t1con & 0x9020) == 0x9020, f"Expected EN|RIU|MC set after MAXA, got 0x{t1con:04X}"
+    await pcb_write(dut, 0x22, 0x0012)  # Specific EOI Timer 1
+    # Disable Timer 1 and clear MC
+    await pcb_write(dut, 0x5E, 0x4000)
+    assert (await pcb_read(dut, 0x5E) & 0x9020) == 0x0000
+
+    # Timer 2: one-shot INT=1, EN+INH (0xE000), MAXA=3 -> IRQ 0x13
+    await pcb_write(dut, 0x60, 0)
+    await pcb_write(dut, 0x62, 3)
+    await pcb_write(dut, 0x66, 0xE000)
+
+    dut.ce_6m.value = 1
+    got_irq = False
+    for _ in range(30):
+        await RisingEdge(dut.clk)
+        if int(dut.cpu_intr.value):
+            got_irq = True
+            break
+    dut.ce_6m.value = 0
+    await RisingEdge(dut.clk)
+
+    assert got_irq, "Timer 2 did not fire IRQ"
+    vec = await cpu_inta_pulse(dut)
+    assert vec == 0x13, f"Expected Timer 2 vec 0x13, got 0x{vec:02X}"
+    t2con = await pcb_read(dut, 0x66)
+    assert (t2con & 0x8020) == 0x0020, f"Expected one-shot Timer 2 EN=0, MC=1, got 0x{t2con:04X}"
+    await pcb_write(dut, 0x22, 0x0013)
+

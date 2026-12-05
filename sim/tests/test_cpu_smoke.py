@@ -766,3 +766,96 @@ async def test_s80x86_with_phase6_iotrap_and_fdc(dut):
         assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
     assert int(dut.led_fdd0.value) == 1
     assert int(dut.led_fdd1.value) == 0
+
+
+def build_timer_diag_rom() -> bytes:
+    """BIOS-style System Timer Diagnostic ROM testing 6 MHz CPU-to-1.5 MHz timer ratio."""
+    rom = bytearray(0x8000)
+    code = bytearray()
+
+    def out16(buf: bytearray, port: int, val: int):
+        buf += bytes([0xBA, port & 0xFF, (port >> 8) & 0xFF])
+        buf += bytes([0xB8, val & 0xFF, (val >> 8) & 0xFF])
+        buf += bytes([0xEF])  # OUT DX, AX
+
+    code += bytes([0xFA])  # CLI
+
+    # 1) Start Timer 0 free-running (MAXA=0, CONT=1, EN+INH = 0xC001)
+    out16(code, 0xFF50, 0x0000)  # T0CNT = 0
+    out16(code, 0xFF52, 0x0000)  # T0CMPA = 0 (65536)
+    out16(code, 0xFF56, 0xC001)  # T0CON = EN|/INH|CONT
+
+    # Back-to-back read of T0CNT: on a 6 MHz 80186 (IN+MOV+IN = 22 clks = 5.5 ticks),
+    # the second read MUST advance beyond the first read.
+    code += bytes([0xBA, 0x50, 0xFF])  # MOV DX, 0xFF50
+    code += bytes([0xED])              # IN AX, DX
+    code += bytes([0x89, 0xC3])        # MOV BX, AX
+    code += bytes([0xED])              # IN AX, DX
+    code += bytes([0x29, 0xD8])        # SUB AX, BX -> delta ticks between back-to-back reads
+    code += bytes([0xBA, 0x40, 0x90, 0xEF])  # OUT 0x9040, AX (back-to-back delta)
+
+    # 2) Run a 64-iteration LOOP $ and measure elapsed 1.5 MHz Timer 0 ticks.
+    #    On a real 6.000 MHz 80186: 64 * 15 clks / 4 = 240 ticks.
+    out16(code, 0xFF50, 0x0000)        # T0CNT = 0
+    code += bytes([0xB9, 0x40, 0x00])  # MOV CX, 64
+    code += bytes([0xE2, 0xFE])        # LOOP $
+    code += bytes([0xBA, 0x50, 0xFF, 0xED])  # IN AX, 0xFF50 (elapsed ticks)
+    code += bytes([0xBA, 0x42, 0x90, 0xEF])  # OUT 0x9042, AX (64-loop tick count)
+
+    # 3) Classic BIOS MC-polling timeout test:
+    #    Program Timer 0 one-shot MAXA=200 (133 us), poll T0CON bit 5 (MC) with CX=100.
+    #    At 6 MHz (~42 clks/iter = 10.5 ticks/iter), MC fires in ~20 iterations -> CX > 0!
+    #    At unpaced 28.6 MHz (~0.6 ticks/iter), CX=100 would time out to 0 and FAIL!
+    out16(code, 0xFF56, 0x4000)        # Stop Timer 0, clear MC
+    out16(code, 0xFF50, 0x0000)        # T0CNT = 0
+    out16(code, 0xFF52, 200)           # T0CMPA = 200
+    out16(code, 0xFF56, 0xC000)        # Start one-shot (EN|/INH)
+    code += bytes([0xB9, 100, 0x00])   # MOV CX, 100 (timeout)
+    code += bytes([0xBA, 0x56, 0xFF])  # MOV DX, 0xFF56 (T0CON)
+    poll_loop = len(code)
+    code += bytes([0xED])              # IN AX, DX
+    code += bytes([0xA9, 0x20, 0x00])  # TEST AX, 0x0020 (MC)
+    code += bytes([0x75, 0x02])        # JNZ +2 (passed!)
+    rel = (poll_loop - (len(code) + 2)) & 0xFF
+    code += bytes([0xE2, rel])         # LOOP poll_loop
+    code += bytes([0x89, 0xC8])        # MOV AX, CX (remaining timeout > 0 means PASS)
+    code += bytes([0xBA, 0x44, 0x90, 0xEF])  # OUT 0x9044, AX
+    code += bytes([0xF4])              # HLT
+
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_s80x86_6mhz_system_timer_diagnostic(dut):
+    """Verify authentic 6.000 MHz CPU-to-timer ratio so BIOS System Timer Test passes."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    rom = build_timer_diag_rom()
+    await load_rom_and_boot(dut, rom, [range(0, 0x100), range(0x7FF0, 0x8000)])
+
+    io_writes = {}
+    halted = False
+    for _ in range(25000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"Timer diagnostic ROM did not halt; io_writes={io_writes}"
+    b2b_delta = io_writes.get(0x9040, 0)
+    loop_ticks = io_writes.get(0x9042, 0)
+    rem_cx = io_writes.get(0x9044, 0)
+
+    # Back-to-back T0CNT reads must advance (~5-6 ticks on 6 MHz 80186)
+    assert b2b_delta >= 2, f"Back-to-back T0CNT delta too small: {b2b_delta}"
+    # 64-iter LOOP $ is 240 ticks on 6.000 MHz 80186; require within +/-30% (168..312)
+    assert 168 <= loop_ticks <= 312, (
+        f"64-iter LOOP $ elapsed {loop_ticks} timer ticks (expected ~240 for 6 MHz 80186)"
+    )
+    # MC polling loop with CX=100 must finish well before timeout (remaining CX > 50)
+    assert rem_cx > 50, f"BIOS-style MC polling timeout too tight or failed: rem_cx={rem_cx}"
+

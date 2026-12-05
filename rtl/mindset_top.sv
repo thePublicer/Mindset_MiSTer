@@ -21,7 +21,9 @@
 
 `default_nettype none
 
-module mindset_top (
+module mindset_top #(
+    parameter bit CPU_6MHZ_PACING = 1'b1
+) (
     input  logic        clk_sys,
     input  logic        reset,
 
@@ -165,33 +167,76 @@ module mindset_top (
     logic [1:0]  pcb_tmrout;
     /* verilator lint_on UNUSEDSIGNAL */
 
+    logic        cpu_pace_hold;
+    logic        cpu_insn_start;
+    logic        cpu_branch_flush;
+
+    // Authentic 6.000 MHz Intel 80186 execution pacing:
+    //   The Mindset 80186 runs at CLKOUT = 6.000 MHz (12 MHz / 2) with
+    //   integrated timers at CLKOUT / 4 = 1.500 MHz (ce_6m / 4).
+    //   Without pacing, s80x86 at 28.636 MHz executes ~12-18x faster than
+    //   the 1.5 MHz timers, causing BIOS POST "System Timer Test Failed"
+    //   (software timeout / timer-ratio loops expire before the timer ticks).
+    //   Budget per architectural event in 6.000 MHz clock ticks (ce_6m):
+    //     - Instruction decode/execute base : +5 clocks
+    //     - Taken branch / prefetch flush   : +8 clocks
+    //     - CPU data/I/O/PCB bus cycle      : +4 clocks (80186 T1-T4)
+    logic [5:0]  cpu_pace_cnt;
+    logic [5:0]  pace_add;
+    logic [6:0]  pace_next;
+
+    always_comb begin
+        pace_add  = (cpu_insn_start   ? 6'd5 : 6'd0)
+                  + (cpu_branch_flush ? 6'd8 : 6'd0)
+                  + (data_m_ack       ? 6'd4 : 6'd0);
+        pace_next = {1'b0, cpu_pace_cnt} + {1'b0, pace_add};
+        if (ce_6m && (pace_next != 7'd0))
+            pace_next = pace_next - 7'd1;
+        if (pace_next > 7'd31)
+            pace_next = 7'd31;
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (cpu_reset)
+            cpu_pace_cnt <= 6'd0;
+        else if (CPU_6MHZ_PACING)
+            cpu_pace_cnt <= pace_next[5:0];
+        else
+            cpu_pace_cnt <= 6'd0;
+    end
+
+    assign cpu_pace_hold = CPU_6MHZ_PACING && (cpu_pace_cnt != 6'd0);
+
     Core cpu (
-        .clk             (clk_sys),
-        .reset           (cpu_reset),
-        .nmi             (1'b0),
-        .intr            (pcb_cpu_intr),
-        .irq             (pcb_cpu_irq),
-        .inta            (cpu_inta),
-        .instr_m_addr    (instr_m_addr),
-        .instr_m_data_in (instr_m_data_in),
-        .instr_m_access  (instr_m_access),
-        .instr_m_ack     (instr_m_ack),
-        .data_m_addr     (data_m_addr),
-        .data_m_data_in  (data_m_data_in),
-        .data_m_data_out (data_m_data_out),
-        .data_m_access   (data_m_access),
-        .data_m_ack      (data_m_ack),
-        .data_m_wr_en    (data_m_wr_en),
-        .data_m_bytesel  (data_m_bytesel),
-        .d_io            (d_io),
-        .lock            (cpu_lock),
-        .debug_stopped   (debug_stopped),
-        .debug_seize     (1'b0),
-        .debug_addr      (8'h00),
-        .debug_run       (1'b0),
-        .debug_val       (debug_val),
-        .debug_wr_val    (16'h0000),
-        .debug_wr_en     (1'b0)
+        .clk              (clk_sys),
+        .reset            (cpu_reset),
+        .nmi              (1'b0),
+        .intr             (pcb_cpu_intr),
+        .irq              (pcb_cpu_irq),
+        .inta             (cpu_inta),
+        .instr_m_addr     (instr_m_addr),
+        .instr_m_data_in  (instr_m_data_in),
+        .instr_m_access   (instr_m_access),
+        .instr_m_ack      (instr_m_ack),
+        .data_m_addr      (data_m_addr),
+        .data_m_data_in   (data_m_data_in),
+        .data_m_data_out  (data_m_data_out),
+        .data_m_access    (data_m_access),
+        .data_m_ack       (data_m_ack),
+        .data_m_wr_en     (data_m_wr_en),
+        .data_m_bytesel   (data_m_bytesel),
+        .d_io             (d_io),
+        .lock             (cpu_lock),
+        .debug_stopped    (debug_stopped),
+        .debug_seize      (1'b0),
+        .debug_addr       (8'h00),
+        .debug_run        (1'b0),
+        .debug_val        (debug_val),
+        .debug_wr_val     (16'h0000),
+        .debug_wr_en      (1'b0),
+        .pace_hold        (cpu_pace_hold),
+        .cpu_insn_start   (cpu_insn_start),
+        .cpu_branch_flush (cpu_branch_flush)
     );
 
     // -------------------------------------------------------------------------
@@ -753,6 +798,18 @@ module mindset_top (
                     dbg_last_io_data <= io_bus_wdata;
                 end else begin
                     dbg_io_rd        <= 1'b1;
+                end
+            end
+
+            // Also expose 80186 PCB register accesses (0xFF00..0xFFFF) on dbg_io_*
+            if (!io_start && pcb_ack) begin
+                dbg_last_io_addr <= {data_m_addr[15:1], (data_m_bytesel == 2'b10)};
+                if (data_m_wr_en) begin
+                    dbg_io_wr        <= 1'b1;
+                    dbg_last_io_data <= data_m_data_out;
+                end else begin
+                    dbg_io_rd        <= 1'b1;
+                    dbg_last_io_data <= pcb_rdata;
                 end
             end
         end

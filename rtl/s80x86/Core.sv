@@ -45,7 +45,11 @@ module Core(input logic clk,
             input logic debug_run,
             output logic [15:0] debug_val,
             input logic [15:0] debug_wr_val,
-            input logic debug_wr_en);
+            input logic debug_wr_en,
+            // Optional instruction-boundary cycle pacing
+            input logic pace_hold,
+            output logic cpu_insn_start,
+            output logic cpu_branch_flush);
 
 // verilator lint_off UNUSED
 Instruction wr_instruction, cur_instruction, next_instruction_value;
@@ -469,7 +473,7 @@ Microcode       Microcode(.clk(clk),
                           .fifo_rd_en(instruction_fifo_rd_en),
                           .cur_instruction(cur_instruction),
                           .next_instruction_value(next_instruction_value),
-                          .fifo_empty(instruction_empty),
+                          .fifo_empty(instruction_empty | pace_hold),
                           .fifo_resetting(fifo_reset),
                           .loop_next(loop_next),
                           .loop_done(loop_done),
@@ -480,6 +484,9 @@ Microcode       Microcode(.clk(clk),
                           .debug_seize(debug_seize),
                           .debug_addr(debug_addr),
                           .debug_run(debug_run));
+
+assign cpu_insn_start   = instruction_fifo_rd_en;
+assign cpu_branch_flush = prefetch_load_new_ip;
 
 IP              IP(.clk(clk),
                    .reset(reset),

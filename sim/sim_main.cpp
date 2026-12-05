@@ -319,6 +319,7 @@ int main(int argc, char **argv) {
     bool stop_on_hlt = false;
     bool log_io = false;
     bool log_fdc = false;
+    bool log_pcb = false;
     bool stereo_en = true;
     bool gui_mode = false;
     int gui_scale = 1;
@@ -371,6 +372,8 @@ int main(int argc, char **argv) {
             log_io = true;
         } else if (arg == "--log-fdc") {
             log_fdc = true;
+        } else if (arg == "--log-pcb") {
+            log_pcb = true;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
@@ -378,7 +381,7 @@ int main(int argc, char **argv) {
                       << "                    [--no-stereo]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
-                      << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io] [--log-fdc]\n"
+                      << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io] [--log-fdc] [--log-pcb]\n"
 #ifdef USE_SDL2
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
@@ -710,19 +713,26 @@ int main(int argc, char **argv) {
         }
 #endif
 
-        if (log_io || log_fdc) {
+        if (log_io || log_fdc || log_pcb) {
             uint16_t addr = top.dbg_last_io_addr;
             bool is_fdc = (addr >= 0x8050 && addr <= 0x8063);
-            if (top.dbg_io_wr && (log_io || is_fdc)) {
+            bool is_pcb = (addr >= 0xFF00);
+            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb))) {
                 std::printf("[cyc %llu] %s WR [%04X] = %04X\n",
                             static_cast<unsigned long long>(cycles),
-                            is_fdc ? "FDC" : "IO",
+                            is_pcb ? "PCB" : (is_fdc ? "FDC" : "IO"),
                             addr, top.dbg_last_io_data);
-            } else if (top.dbg_io_rd && (log_io || (is_fdc && addr != 0x8060 && addr != 0x8054))) {
-                std::printf("[cyc %llu] %s RD [%04X]\n",
-                            static_cast<unsigned long long>(cycles),
-                            is_fdc ? "FDC" : "IO",
-                            addr);
+            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb))) {
+                if (is_pcb) {
+                    std::printf("[cyc %llu] PCB RD [%04X] -> %04X\n",
+                                static_cast<unsigned long long>(cycles),
+                                addr, top.dbg_last_io_data);
+                } else {
+                    std::printf("[cyc %llu] %s RD [%04X]\n",
+                                static_cast<unsigned long long>(cycles),
+                                is_fdc ? "FDC" : "IO",
+                                addr);
+                }
             }
         }
 
