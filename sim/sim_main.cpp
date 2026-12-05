@@ -29,6 +29,9 @@
 #include "verilated.h"
 #include "verilated_vcd_c.h"
 
+static uint64_t g_sim_time = 0;
+double sc_time_stamp() { return static_cast<double>(g_sim_time); }
+
 namespace {
 
 constexpr int FRAME_W = 752;
@@ -275,14 +278,16 @@ int main(int argc, char **argv) {
         tfp->open(trace_path.c_str());
     }
 
-    uint64_t sim_time = 0;
+    g_sim_time = 0;
     auto tick = [&]() {
         top.clk_sys = 0;
         top.eval();
-        if (tfp) tfp->dump(sim_time++);
+        if (tfp) tfp->dump(g_sim_time);
+        g_sim_time++;
         top.clk_sys = 1;
         top.eval();
-        if (tfp) tfp->dump(sim_time++);
+        if (tfp) tfp->dump(g_sim_time);
+        g_sim_time++;
     };
 
     // Assert reset
