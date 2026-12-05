@@ -22,9 +22,6 @@ async def reset_and_load(dut, rom_bytes: dict[int, int]):
     dut.host_wr.value = 0
     dut.host_a0.value = 0
     dut.host_wdata.value = 0
-    dut.nvram_wr.value = 0
-    dut.nvram_addr.value = 0
-    dut.nvram_wdata.value = 0
 
     for _ in range(4):
         await RisingEdge(dut.clk)

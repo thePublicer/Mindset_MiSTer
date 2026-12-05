@@ -51,7 +51,6 @@ module mindset_sound (
     /* verilator lint_off UNUSEDSIGNAL */
     logic [7:0]  ob_p1_out, ob_p2_out, ob_bus_out;
     logic        ob_p1_wr, ob_p2_wr, ob_bus_rd;
-    logic [7:0]  ob_nvram_rdata;
     logic [11:0] ob_dbg_pc;
     logic [7:0]  ob_dbg_a;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -82,10 +81,6 @@ module mindset_sound (
         .host_a0      (onboard_a0),
         .host_wdata   (onboard_wdata),
         .host_rdata   (onboard_rdata),
-        .nvram_wr     (1'b0),
-        .nvram_addr   (7'd0),
-        .nvram_wdata  (8'h00),
-        .nvram_rdata  (ob_nvram_rdata),
         .dbg_pc       (ob_dbg_pc),
         .dbg_a        (ob_dbg_a)
     );
@@ -113,7 +108,6 @@ module mindset_sound (
     logic [7:0]  st_p1_out, st_p2_out, st_bus_out;
     logic        st_p1_wr, st_p2_wr, st_bus_rd;
     logic [7:0]  st_host_rdata;
-    logic [7:0]  st_nvram_rdata;
     logic [11:0] st_dbg_pc;
     logic [7:0]  st_dbg_a;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -144,10 +138,6 @@ module mindset_sound (
         .host_a0      (slot0_a0),
         .host_wdata   (slot0_wdata),
         .host_rdata   (st_host_rdata),
-        .nvram_wr     (1'b0),
-        .nvram_addr   (7'd0),
-        .nvram_wdata  (8'h00),
-        .nvram_rdata  (st_nvram_rdata),
         .dbg_pc       (st_dbg_pc),
         .dbg_a        (st_dbg_a)
     );

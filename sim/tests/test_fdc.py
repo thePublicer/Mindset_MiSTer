@@ -133,16 +133,30 @@ async def service_sd_once(dut, disks: list[bytearray]):
     return True
 
 
+async def wait_fdc_int(dut, max_clks: int = 5000):
+    """Wait until fdc_int asserts within max_clks clock cycles."""
+    for _ in range(max_clks):
+        if int(dut.fdc_int.value):
+            return
+        await RisingEdge(dut.clk)
+    raise AssertionError("Timeout waiting for fdc_int")
+
+
 @cocotb.test()
 async def test_fdc_reset_seek_recal_and_status(dut):
-    """Verify 0x8050 control/reset, 4-drive SENSE INT, SEEK, RECALIBRATE, SENSE DRV, READ ID."""
+    """Verify 0x8050 delayed reset IRQ, 4-drive SENSE INT, SEEK, RECALIBRATE, SENSE DRV, READ ID."""
     cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
     await reset_fdc(dut)
     await mount_disk(dut, drive=0, size_bytes=368640, readonly=False)
 
-    # Toggle software reset + motor A on (0x06) -> motor A LED on & 4 reset IRQs queued
+    # Toggle software reset + motor A on (0x06) -> motor A LED on, IRQ NOT immediate
     await write_ctrl(dut, 0x06)
     assert int(dut.drive_led.value) == 0b01
+    assert int(dut.fdc_int.value) == 0, "sw_reset must not assert fdc_int instantaneously"
+
+    # Mimic BIOS clearing 0x805C right after pulsing reset; delayed reset IRQ must still arrive!
+    await clear_irq(dut)
+    await wait_fdc_int(dut)
     assert int(dut.fdc_int.value) == 1
 
     # Drain all 4 reset interrupts via SENSE INTERRUPT STATUS (0x08)
@@ -159,23 +173,28 @@ async def test_fdc_reset_seek_recal_and_status(dut):
     await clear_irq(dut)
     assert int(dut.fdc_int.value) == 0
 
-    # SEEK drive 0 to cylinder 12
+    # SEEK drive 0 to cylinder 12: drive 0 busy bit visible in MSR[0] before delayed IRQ
     await send_cmd(dut, [0x0F, 0x00, 12])
     await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    assert (int(dut.msr_rdata.value) & 0x01) == 1, "MSR drive 0 busy bit should be set during SEEK"
+    assert int(dut.fdc_int.value) == 0, "SEEK must not assert fdc_int instantaneously"
+    await wait_fdc_int(dut)
     assert int(dut.fdc_int.value) == 1
     await send_cmd(dut, [0x08])
     assert await read_result(dut, 2) == [0x20, 12]
+    assert (int(dut.msr_rdata.value) & 0x0F) == 0, "SENSE INT should clear drive busy bit"
     await clear_irq(dut)
 
     # SENSE DRIVE STATUS (0x04) at cyl 12: TRK0=0, TWO_SIDE=1, RDY=1 -> 0x28
     await send_cmd(dut, [0x04, 0x00])
     assert await read_result(dut, 1) == [0x28]
+    # Drive 2 (unconnected) must report T0=0, TS=0 -> 0x22
+    await send_cmd(dut, [0x04, 0x02])
+    assert await read_result(dut, 1) == [0x22]
 
     # READ ID (0x0A) at cyl 12, head 1
     await send_cmd(dut, [0x0A, 0x04])
-    await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    await wait_fdc_int(dut)
     assert int(dut.fdc_int.value) == 1
     res = await read_result(dut, 7)
     assert res == [0x04, 0x00, 0x00, 12, 1, 1, 2], f"READ ID got {res}"
@@ -183,8 +202,7 @@ async def test_fdc_reset_seek_recal_and_status(dut):
 
     # RECALIBRATE drive 0 -> back to cyl 0, TRK0=1 (ST3=0x38)
     await send_cmd(dut, [0x07, 0x00])
-    await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    await wait_fdc_int(dut)
     assert int(dut.fdc_int.value) == 1
     await send_cmd(dut, [0x08])
     assert await read_result(dut, 2) == [0x20, 0x00]
@@ -213,8 +231,7 @@ async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
     #    Sector 1 -> C=1, H=0, R=9 (LBA = ((1*2+0)*9) + 8 = 26)
     #    Sector 2 -> C=1, H=1, R=1 (LBA = ((1*2+1)*9) + 0 = 27)
     await send_cmd(dut, [0x0F, 0x00, 1])
-    await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    await wait_fdc_int(dut)
     await send_cmd(dut, [0x08])
     await read_result(dut, 2)
     await clear_irq(dut)
@@ -241,10 +258,7 @@ async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
     expected_bytes = disk0[26 * 512 : 28 * 512]
     assert received == expected_bytes, "Multi-track DMA read data mismatch!"
 
-    for _ in range(20):
-        await RisingEdge(dut.clk)
-        if int(dut.fdc_int.value):
-            break
+    await wait_fdc_int(dut, max_clks=100)
     assert int(dut.fdc_int.value) == 1
     res = await read_result(dut, 7)
     assert res == [0x00, 0x00, 0x00, 1, 1, 2, 2], f"Expected normal MT result [0,0,0,1,1,2,2], got {res}"
@@ -252,8 +266,7 @@ async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
 
     # 2. RECALIBRATE drive 0 and DMA WRITE 1 sector at C=0, H=0, R=1 (LBA 0)
     await send_cmd(dut, [0x07, 0x00])
-    await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    await wait_fdc_int(dut)
     await send_cmd(dut, [0x08])
     await read_result(dut, 2)
     await clear_irq(dut)
@@ -286,8 +299,7 @@ async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
 
     # 3. Attempt WRITE on write-protected Drive 1 -> ST1[1] = NW (0x02)
     await send_cmd(dut, [0x45, 0x01, 0, 0, 1, 2, 9, 0x2A, 0xFF])
-    await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    await wait_fdc_int(dut)
     assert int(dut.fdc_int.value) == 1
     res = await read_result(dut, 7)
     assert res[0] == 0x41 and res[1] == 0x02, f"Expected WP error [0x41, 0x02, ...], got {res}"
@@ -296,8 +308,7 @@ async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
     # 4. Unmount Drive 1 and attempt READ -> ST1 = 0x05 (ND | MA)
     await mount_disk(dut, drive=1, size_bytes=0, readonly=False)
     await send_cmd(dut, [0x46, 0x01, 0, 0, 1, 2, 9, 0x2A, 0xFF])
-    await RisingEdge(dut.clk)
-    await RisingEdge(dut.clk)
+    await wait_fdc_int(dut)
     assert int(dut.fdc_int.value) == 1
     res = await read_result(dut, 7)
     assert res[0] == 0x41 and res[1] == 0x05, f"Expected unmounted error [0x41, 0x05, ...], got {res}"

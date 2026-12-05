@@ -17,7 +17,11 @@
 
 `default_nettype none
 
-module i8272_fdc (
+module i8272_fdc #(
+    parameter int RESET_DELAY_CLKS = 2864, // ~100 us @ 28.636 MHz (matches MAME upd765 poll_timer)
+    parameter int SEEK_DELAY_CLKS  = 2864, // ~100 us @ 28.636 MHz (prevents instant IRQ race)
+    parameter int ID_DELAY_CLKS    = 1432  // ~50 us @ 28.636 MHz
+) (
     input  logic        clk,
     input  logic        reset,
 
@@ -176,7 +180,8 @@ module i8272_fdc (
         ST_SD_WR_WAIT    = 4'd10,
         ST_FMT_ID_XFER   = 4'd11,
         ST_FMT_FILL      = 4'd12,
-        ST_RESULT        = 4'd13
+        ST_RESULT        = 4'd13,
+        ST_ID_WAIT       = 4'd14
     } fdc_state_t;
 
     fdc_state_t  state;
@@ -192,16 +197,24 @@ module i8272_fdc (
             intrq_prev <= intrq;
             if (irq_clr)
                 fdc_int <= 1'b0;
-            else if (sw_reset || (!intrq_prev && intrq))
+            else if (!intrq_prev && intrq)
                 fdc_int <= 1'b1;
         end
     end
 
-    // Per-drive cylinder & pending seek/reset interrupts
+    // Per-drive cylinder, busy flags, pending seek/reset interrupts & completion delays
     logic [7:0]  pcn [0:3];
+    logic [3:0]  drive_busy;
     logic [3:0]  seek_int_pend;
     logic [7:0]  seek_st0 [0:3];
     logic        non_dma;
+
+    logic [15:0] reset_irq_cnt;
+    logic [15:0] seek_delay_cnt;
+    logic [1:0]  seek_delay_us;
+    logic [7:0]  seek_delay_pcn;
+    logic [7:0]  seek_delay_st0;
+    logic [15:0] id_delay_cnt;
 
     // Command / Result buffers
     logic [4:0]  cmd_op5;
@@ -329,7 +342,7 @@ module i8272_fdc (
         endcase
     end
 
-    assign msr_rdata  = {msr_rqm, msr_dio, msr_ndm, msr_cb, 4'b0000};
+    assign msr_rdata  = {msr_rqm, msr_dio, msr_ndm, msr_cb, drive_busy};
     assign dma_rdata  = buf_rd_q;
     assign fifo_rdata = (state == ST_RESULT) ? res_bytes[res_idx] : buf_rd_q;
 
@@ -347,59 +360,98 @@ module i8272_fdc (
     // -------------------------------------------------------------------------
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            state         <= ST_IDLE;
-            intrq         <= 1'b0;
-            non_dma       <= 1'b0;
+            state          <= ST_IDLE;
+            intrq          <= 1'b0;
+            non_dma        <= 1'b0;
             for (int i = 0; i < 4; i++) begin
                 pcn[i]      <= 8'd0;
                 seek_st0[i] <= 8'h00;
             end
-            seek_int_pend <= 4'b0000;
-            cmd_op5       <= 5'h00;
-            cmd_op_mt     <= 1'b0;
+            drive_busy     <= 4'b0000;
+            seek_int_pend  <= 4'b0000;
+            reset_irq_cnt  <= 16'd0;
+            seek_delay_cnt <= 16'd0;
+            seek_delay_us  <= 2'd0;
+            seek_delay_pcn <= 8'd0;
+            seek_delay_st0 <= 8'h00;
+            id_delay_cnt   <= 16'd0;
+            cmd_op5        <= 5'h00;
+            cmd_op_mt      <= 1'b0;
             for (int i = 0; i < 8; i++)
                 cmd_args[i] <= 8'h00;
-            arg_idx       <= 4'd0;
-            arg_total     <= 4'd0;
+            arg_idx        <= 4'd0;
+            arg_total      <= 4'd0;
             for (int i = 0; i < 7; i++)
                 res_bytes[i] <= 8'h00;
-            res_idx       <= 3'd0;
-            res_total     <= 3'd0;
-            cmd_mt        <= 1'b0;
-            cur_us        <= 2'd0;
-            cur_hd        <= 1'b0;
-            cur_c         <= 8'd0;
-            cur_h         <= 8'd0;
-            cur_r         <= 8'd1;
-            cur_n         <= 8'd2;
-            cur_eot       <= 8'd9;
-            fmt_sc        <= 8'd9;
-            fmt_fill      <= 8'hF6;
-            fmt_idx       <= 8'd0;
-            fmt_hdr_pos   <= 2'd0;
-            is_format_wr  <= 1'b0;
-            sec_len       <= 10'd512;
-            byte_idx      <= 10'd0;
-            tc_latched    <= 1'b0;
-            active_lba    <= 32'd0;
-            sd_rd         <= 2'b00;
-            sd_wr         <= 2'b00;
-            sd_ack_seen   <= 1'b0;
+            res_idx        <= 3'd0;
+            res_total      <= 3'd0;
+            cmd_mt         <= 1'b0;
+            cur_us         <= 2'd0;
+            cur_hd         <= 1'b0;
+            cur_c          <= 8'd0;
+            cur_h          <= 8'd0;
+            cur_r          <= 8'd1;
+            cur_n          <= 8'd2;
+            cur_eot        <= 8'd9;
+            fmt_sc         <= 8'd9;
+            fmt_fill       <= 8'hF6;
+            fmt_idx        <= 8'd0;
+            fmt_hdr_pos    <= 2'd0;
+            is_format_wr   <= 1'b0;
+            sec_len        <= 10'd512;
+            byte_idx       <= 10'd0;
+            tc_latched     <= 1'b0;
+            active_lba     <= 32'd0;
+            sd_rd          <= 2'b00;
+            sd_wr          <= 2'b00;
+            sd_ack_seen    <= 1'b0;
         end else if (sw_reset) begin
-            // Software reset via 0x8050 bit 2: resets i8272A and queues 4 drive-ready interrupts
-            state         <= ST_IDLE;
-            intrq         <= 1'b1;
-            non_dma       <= 1'b0;
+            // Software reset via 0x8050 bit 2: drop INTRQ and schedule 4 drive-ready
+            // polling interrupts after ~100 us (matches i8272A / MAME upd765.cpp)
+            state          <= ST_IDLE;
+            intrq          <= 1'b0;
+            non_dma        <= 1'b0;
             for (int i = 0; i < 4; i++) begin
                 pcn[i]      <= 8'd0;
-                seek_st0[i] <= 8'hC0 | i[7:0];
+                seek_st0[i] <= 8'h00;
             end
-            seek_int_pend <= 4'b1111;
-            sd_rd         <= 2'b00;
-            sd_wr         <= 2'b00;
-            sd_ack_seen   <= 1'b0;
-            tc_latched    <= 1'b0;
+            drive_busy     <= 4'b0000;
+            seek_int_pend  <= 4'b0000;
+            reset_irq_cnt  <= 16'(RESET_DELAY_CLKS);
+            seek_delay_cnt <= 16'd0;
+            id_delay_cnt   <= 16'd0;
+            sd_rd          <= 2'b00;
+            sd_wr          <= 2'b00;
+            sd_ack_seen    <= 1'b0;
+            tc_latched     <= 1'b0;
         end else begin
+            // Background timers: reset drive-ready polling & RECALIBRATE/SEEK completion
+            if (reset_irq_cnt != 16'd0) begin
+                if (reset_irq_cnt == 16'd1) begin
+                    if (state == ST_IDLE && !fifo_wr) begin
+                        reset_irq_cnt <= 16'd0;
+                        for (int i = 0; i < 4; i++)
+                            seek_st0[i] <= 8'hC0 | i[7:0];
+                        seek_int_pend <= 4'b1111;
+                        intrq         <= 1'b1;
+                    end
+                end else begin
+                    reset_irq_cnt <= reset_irq_cnt - 16'd1;
+                end
+            end
+
+            if (seek_delay_cnt != 16'd0) begin
+                if (seek_delay_cnt == 16'd1) begin
+                    seek_delay_cnt                <= 16'd0;
+                    pcn[seek_delay_us]            <= seek_delay_pcn;
+                    seek_st0[seek_delay_us]       <= seek_delay_st0;
+                    seek_int_pend[seek_delay_us]  <= 1'b1;
+                    intrq                         <= 1'b1;
+                end else begin
+                    seek_delay_cnt <= seek_delay_cnt - 16'd1;
+                end
+            end
+
             case (state)
                 // -------------------------------------------------------------
                 // IDLE: wait for command opcode write on 0x8062
@@ -412,9 +464,8 @@ module i8272_fdc (
                         arg_idx   <= 4'd0;
                         n_args    = cmd_arg_count(host_wdata[4:0]);
                         arg_total <= n_args;
-                        // Any command other than SENSE INTERRUPT STATUS clears INTRQ
-                        if (host_wdata[4:0] != 5'h08)
-                            intrq <= 1'b0;
+                        // Any command write (including SENSE INTERRUPT STATUS) drops INTRQ
+                        intrq     <= 1'b0;
                         if (n_args == 4'd0)
                             state <= ST_CMD_DISPATCH;
                         else
@@ -467,9 +518,9 @@ module i8272_fdc (
                             res_bytes[0] <= {
                                 1'b0,
                                 drv_wp,
-                                1'b1,                   // Ready tied active on Mindset
-                                (pcn[us] == 8'd0),
-                                (h_cnt == 2'd2),
+                                1'b1,                               // Ready tied active on Mindset
+                                (!us[1]) && (pcn[us] == 8'd0),      // T0 (drives 0/1 only)
+                                (!us[1]) && (h_cnt == 2'd2),        // TS (drives 0/1 only)
                                 hd,
                                 us
                             };
@@ -480,15 +531,17 @@ module i8272_fdc (
 
                         // RECALIBRATE (0x07)
                         5'h07: begin
-                            pcn[us]           <= 8'd0;
-                            seek_int_pend[us] <= 1'b1;
-                            seek_st0[us]      <= us[1] ? ({2'b01, 3'b110, 1'b0, us}) : ({2'b00, 3'b100, 1'b0, us});
-                            intrq             <= 1'b1;
-                            state             <= ST_IDLE;
+                            drive_busy[us] <= 1'b1;
+                            seek_delay_us  <= us;
+                            seek_delay_pcn <= 8'd0;
+                            seek_delay_st0 <= us[1] ? ({2'b01, 3'b110, 1'b0, us}) : ({2'b00, 3'b100, 1'b0, us});
+                            seek_delay_cnt <= 16'(SEEK_DELAY_CLKS);
+                            state          <= ST_IDLE;
                         end
 
                         // SENSE INTERRUPT STATUS (0x08)
                         5'h08: begin
+                            intrq <= 1'b0;
                             if (seek_int_pend != 4'b0000) begin
                                 logic [1:0] hit_d;
                                 logic [3:0] next_pend;
@@ -497,30 +550,30 @@ module i8272_fdc (
                                 else if (seek_int_pend[2]) hit_d = 2'd2;
                                 else                       hit_d = 2'd3;
 
-                                next_pend        = seek_int_pend & ~(4'b0001 << hit_d);
-                                seek_int_pend   <= next_pend;
-                                intrq           <= (next_pend != 4'b0000);
-                                res_bytes[0]    <= seek_st0[hit_d];
-                                res_bytes[1]    <= pcn[hit_d];
-                                res_idx         <= 3'd0;
-                                res_total       <= 3'd2;
-                                state           <= ST_RESULT;
+                                next_pend          = seek_int_pend & ~(4'b0001 << hit_d);
+                                seek_int_pend     <= next_pend;
+                                drive_busy[hit_d] <= 1'b0;
+                                res_bytes[0]      <= seek_st0[hit_d];
+                                res_bytes[1]      <= pcn[hit_d];
+                                res_idx           <= 3'd0;
+                                res_total         <= 3'd2;
+                                state             <= ST_RESULT;
                             end else begin
                                 res_bytes[0] <= 8'h80; // Invalid command
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd1;
-                                intrq        <= 1'b0;
                                 state        <= ST_RESULT;
                             end
                         end
 
                         // SEEK (0x0F)
                         5'h0F: begin
-                            pcn[us]           <= cmd_args[1];
-                            seek_int_pend[us] <= 1'b1;
-                            seek_st0[us]      <= {2'b00, 3'b100, hd, us}; // SE=1
-                            intrq             <= 1'b1;
-                            state             <= ST_IDLE;
+                            drive_busy[us] <= 1'b1;
+                            seek_delay_us  <= us;
+                            seek_delay_pcn <= cmd_args[1];
+                            seek_delay_st0 <= {2'b00, 3'b100, hd, us}; // SE=1
+                            seek_delay_cnt <= 16'(SEEK_DELAY_CLKS);
+                            state          <= ST_IDLE;
                         end
 
                         // READ ID (0x0A)
@@ -540,8 +593,8 @@ module i8272_fdc (
                             res_bytes[6] <= 8'd2;
                             res_idx      <= 3'd0;
                             res_total    <= 3'd7;
-                            intrq        <= 1'b1;
-                            state        <= ST_RESULT;
+                            id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                            state        <= ST_ID_WAIT;
                         end
 
                         // READ DATA (0x06) / READ DELETED DATA (0x0C)
@@ -571,8 +624,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else if ((cmd_args[1] != pcn[us]) ||
                                          (cmd_args[1] >= c_cnt) ||
                                          (cmd_args[2] >= {6'd0, h_cnt}) ||
@@ -587,8 +640,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else begin
                                 state <= ST_SD_RD_REQ;
                             end
@@ -623,8 +676,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else if (drv_wp) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h02; // NW (Not Writable)
@@ -635,8 +688,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else if ((cmd_args[1] != pcn[us]) ||
                                          (cmd_args[1] >= c_cnt) ||
                                          (cmd_args[2] >= {6'd0, h_cnt}) ||
@@ -651,8 +704,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else begin
                                 state <= ST_EXEC_WR_XFER;
                             end
@@ -683,8 +736,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[1];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else if (cmd_args[2] == 8'd0) begin
                                 res_bytes[0] <= {2'b00, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h00;
@@ -695,8 +748,8 @@ module i8272_fdc (
                                 res_bytes[6] <= cmd_args[1];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                intrq        <= 1'b1;
-                                state        <= ST_RESULT;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else begin
                                 state <= ST_FMT_ID_XFER;
                             end
@@ -710,6 +763,19 @@ module i8272_fdc (
                             state        <= ST_RESULT;
                         end
                     endcase
+                end
+
+                // -------------------------------------------------------------
+                // READ ID / Error Completion Delay (~50 us before INTRQ)
+                // -------------------------------------------------------------
+                ST_ID_WAIT: begin
+                    if (id_delay_cnt <= 16'd1) begin
+                        id_delay_cnt <= 16'd0;
+                        intrq        <= 1'b1;
+                        state        <= ST_RESULT;
+                    end else begin
+                        id_delay_cnt <= id_delay_cnt - 16'd1;
+                    end
                 end
 
                 // -------------------------------------------------------------

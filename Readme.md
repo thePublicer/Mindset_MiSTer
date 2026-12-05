@@ -102,22 +102,21 @@ When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` includes a real-time SD
 # Build simulator optimized for interactive speed (TRACE=0 disables VCD overhead)
 make -C sim clean && make -C sim sim TRACE=0
 
-# Launch real-time SDL2 window with Mindset ROMs, NVRAM persistence, and a boot floppy
+# Launch real-time SDL2 window with Mindset ROMs and a boot floppy
 # (On Windows MSYS2, run ./sim/build/Vmindset_top.exe)
 ./sim/build/Vmindset_top --gui --scale 2 \
   --bios boot.rom \
-  --nvram mindset.nvram \
   --floppy-a dos.img
 ```
 
-> **First Boot (`Mindset System Configuration` / `Power Fail`)**: Just like a real 1984 Mindset with fresh batteries, cold boot with empty System MCU NVRAM enters **Mindset System Configuration** showing `Power Fail` and `Program Load Priority: 1. Cart 1 | 2. Cart 2 | 3. Disk`. Press **`Alt+F12`** (or **`Ctrl+Shift+A`** if your OS intercepts `Alt+F12`) to save configuration to NVRAM and boot `dos.img` (or use `Return` / `Space` to put `Disk` first). When `--nvram mindset.nvram` is passed, subsequent launches remember your settings and boot straight from Floppy A:.
+> **Booting Floppy A (`Mindset System Configuration`)**: On power-on, the Mindset BIOS opens **Mindset System Configuration** (`Program Load Priority: 1. Cart 1 | 2. Cart 2 | 3. Disk`). Press **`Alt+F12`** (or **`Ctrl+Shift+A`** if your OS intercepts `Alt+F12`) to exit Setup and boot `dos.img` from Floppy A:.
 
 **SDL2 Options & Controls**:
 - `--gui` (or `--sdl`): Open real-time SDL2 video/audio/input window
 - `--scale <N>`: Initial integer window scale (resizable with aspect lock)
-- `--nvram <file>`: Load/save the 128-byte battery-backed System `i8042` NVRAM
 - `--no-audio` / `--audio-rate <Hz>`: Mute/disable audio or pick sample rate (default `48000`)
 - `--mouse-grab`: Capture mouse on startup
+- `--log-fdc`: Print FDC I/O (`0x8050`–`0x8062`) and floppy sector read/write activity to stdout
 - **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
 - **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
 - **Gamepad / Joystick**: Hot-pluggable SDL2 GameController / USB Joystick mapped to Mindset Joystick (`D-Pad` / Left Stick + `A`/`X` = Button 1, `B`/`Y` = Button 2)

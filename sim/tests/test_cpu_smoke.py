@@ -36,9 +36,6 @@ async def load_rom_and_boot(
     dut.ext_int.value = 0
     dut.ext_drq.value = 0
     dut.tmrin.value = 0
-    dut.nvram_wr.value = 0
-    dut.nvram_addr.value = 0
-    dut.nvram_wdata.value = 0
     for _ in range(4):
         await RisingEdge(dut.clk_sys)
 
@@ -579,7 +576,7 @@ def build_phase6_iotrap_fdc_rom() -> bytes:
         rel = (loop - (len(buf) + 2)) & 0xFF
         buf += bytes([0x74, rel])
 
-    ISR_INT0 = 0x0280
+    ISR_INT0 = 0x0380
 
     code = bytearray([
         0xFA,                                   # cli
@@ -616,9 +613,20 @@ def build_phase6_iotrap_fdc_rom() -> bytes:
     code += bytes([0xBA]) + struct.pack("<H", 0x9032)
     code += bytes([0xEF])
 
-    # ---- Part 2: Intel i8272A Floppy Boot Sector DMA1 Load -> 0x7C00 ----
+    # ---- Part 2: Intel i8272A FDC Reset + Recalibrate + Boot Sector DMA1 Load -> 0x7C00 ----
+    # Pulse FDC reset (0x06), release reset keeping Motor A ON (0x02), clear 0x805C, wait for delayed reset INT0
     code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
-    out8(code, 0x8050, 0x02)                    # Motor A ON
+    out8(code, 0x8050, 0x06)                    # FDC reset + Motor A ON
+    out8(code, 0x8050, 0x02)                    # Release reset, Motor A ON
+    code += bytes([0xBA]) + struct.pack("<H", 0x805C)
+    code += bytes([0xED])                       # in ax, 0x805C (clear any stale IRQ)
+    wait_int0(code)                             # Must receive delayed ~100us reset IRQ!
+    for _ in range(4):
+        fdc_write(code, 0x08)                   # Drain 4x SENSE INTERRUPT STATUS
+        fdc_read(code)
+        fdc_read(code)
+
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
     fdc_write(code, 0x07)                       # RECALIBRATE
     fdc_write(code, 0x00)                       # Drive 0
     wait_int0(code)
@@ -668,7 +676,7 @@ def build_phase6_iotrap_fdc_rom() -> bytes:
     code += bytes([0xEF])
 
     code += bytes([0xF4])                       # hlt
-    assert len(code) < ISR_INT0
+    assert len(code) <= ISR_INT0
     rom[0:len(code)] = code
 
     # Shared INT0 ISR (vector 0x0C): clear trap & FDC IRQ latches, increment [0x0300], EOI
@@ -692,7 +700,7 @@ async def test_s80x86_with_phase6_iotrap_and_fdc(dut):
     cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     rom = build_phase6_iotrap_fdc_rom()
-    await load_rom_and_boot(dut, rom, [range(0, 0x300), range(0x7FF0, 0x8000)])
+    await load_rom_and_boot(dut, rom, [range(0, 0x400), range(0x7FF0, 0x8000)])
 
     # Build 360 KB floppy image with boot sector magic at offset 0 and 0xAA55 at offset 510
     floppy_a = bytearray(368640)
@@ -717,7 +725,7 @@ async def test_s80x86_with_phase6_iotrap_and_fdc(dut):
     sd_lba = 0
     sd_pos = 0
 
-    for _ in range(30000):
+    for _ in range(45000):
         # Virtual SD sector responder for Drive A reads
         dut.sd_buff_wr.value = 0
         if not sd_active:

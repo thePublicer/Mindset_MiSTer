@@ -217,11 +217,6 @@ mindset_top mindset
 	.led_fdd0       (led_fdd0),
 	.led_fdd1       (led_fdd1),
 
-	.nvram_wr       (1'b0),
-	.nvram_addr     (7'd0),
-	.nvram_wdata    (8'h00),
-	.nvram_rdata    (),
-
 	.dbg_bus_addr     (),
 	.dbg_bus_data     (),
 	.dbg_io_wr        (),

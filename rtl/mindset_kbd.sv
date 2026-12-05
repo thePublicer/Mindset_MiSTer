@@ -200,7 +200,6 @@ module mindset_kbd (
     logic       kbd_p2_wr;
     logic       kbd_bus_rd;
     logic [7:0]  kbd_host_rdata;
-    logic [7:0]  kbd_nvram_rdata;
     logic [11:0] kbd_dbg_pc;
     logic [7:0]  kbd_dbg_a;
     logic [15:0] unused_joy_hi;
@@ -322,10 +321,6 @@ module mindset_kbd (
         .host_a0      (1'b0),
         .host_wdata   (8'h00),
         .host_rdata   (kbd_host_rdata),
-        .nvram_wr     (1'b0),
-        .nvram_addr   (7'd0),
-        .nvram_wdata  (8'h00),
-        .nvram_rdata  (kbd_nvram_rdata),
         .dbg_pc       (kbd_dbg_pc),
         .dbg_a        (kbd_dbg_a)
     );

@@ -95,12 +95,6 @@ module mindset_top (
     output logic        led_fdd0,
     output logic        led_fdd1,
 
-    // Optional System MCU 128-byte battery-backed NVRAM loader / readback
-    input  logic        nvram_wr,
-    input  logic [6:0]  nvram_addr,
-    input  logic [7:0]  nvram_wdata,
-    output logic [7:0]  nvram_rdata,
-
     // Debug / simulation observation ports
     output logic [19:0] dbg_bus_addr,
     output logic [15:0] dbg_bus_data,
@@ -887,10 +881,6 @@ module mindset_top (
         .host_a0      (io_bus_addr[1]),
         .host_wdata   (io_bus_wdata[7:0]),
         .host_rdata   (syscpu_host_rdata),
-        .nvram_wr     (nvram_wr),
-        .nvram_addr   (nvram_addr),
-        .nvram_wdata  (nvram_wdata),
-        .nvram_rdata  (nvram_rdata),
         .dbg_pc       (sys_dbg_pc),
         .dbg_a        (sys_dbg_a)
     );
