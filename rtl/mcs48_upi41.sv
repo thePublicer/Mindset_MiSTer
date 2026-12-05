@@ -52,11 +52,16 @@ module mcs48_upi41 #(
     input  logic [7:0]  host_wdata,
     output logic [7:0]  host_rdata,
 
+    // Optional 128-byte battery-backed internal RAM (NVRAM) loader / readback
+    input  logic        nvram_wr,
+    input  logic [6:0]  nvram_addr,
+    input  logic [7:0]  nvram_wdata,
+    output logic [7:0]  nvram_rdata,
+
     // Debug outputs
     output logic [11:0] dbg_pc,
     output logic [7:0]  dbg_a
 );
-
     localparam bit UPI41_EN = (IS_UPI41 != 0);
 
     // -------------------------------------------------------------------------
@@ -75,7 +80,8 @@ module mcs48_upi41 #(
     // -------------------------------------------------------------------------
     // 128-Byte Internal Data RAM (Register banks 0/1, 8-level stack, scratchpad)
     // -------------------------------------------------------------------------
-    logic [7:0] ram [0:127] /* verilator public */;
+    logic [7:0] ram [0:127];
+    assign nvram_rdata = ram[nvram_addr];
 
     // -------------------------------------------------------------------------
     // Machine-Cycle Divider (15 `ce` pulses per machine cycle)
@@ -83,7 +89,7 @@ module mcs48_upi41 #(
     logic [3:0] mcycle_cnt;
     logic       mcycle_tick;
 
-    always_ff @(posedge clk or posedge reset) begin
+    always_ff @(posedge clk) begin
         if (reset)
             mcycle_cnt <= 4'd0;
         else if (ce) begin
@@ -339,9 +345,11 @@ module mcs48_upi41 #(
     assign sp_pop_lo_addr  = 7'd8 + {3'd0, sp_dec, 1'b0};
     assign sp_pop_hi_addr  = 7'd9 + {3'd0, sp_dec, 1'b0};
 
-    // Main sequential block
-    always_ff @(posedge clk or posedge reset) begin
+    // Main sequential block (synchronous reset preserves internal RAM & supports NVRAM load)
+    always_ff @(posedge clk) begin
         if (reset) begin
+            if (nvram_wr)
+                ram[nvram_addr] <= nvram_wdata;
             state           <= ST_WAIT_C1;
             pc              <= 12'h000;
             acc             <= 8'h00;

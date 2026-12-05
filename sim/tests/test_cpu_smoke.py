@@ -36,6 +36,9 @@ async def load_rom_and_boot(
     dut.ext_int.value = 0
     dut.ext_drq.value = 0
     dut.tmrin.value = 0
+    dut.nvram_wr.value = 0
+    dut.nvram_addr.value = 0
+    dut.nvram_wdata.value = 0
     for _ in range(4):
         await RisingEdge(dut.clk_sys)
 

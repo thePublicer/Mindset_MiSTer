@@ -46,7 +46,7 @@ module mindset_kbd (
     logic key_lalt,  key_ralt;
     logic key_enter, key_kp_enter;
 
-    always_ff @(posedge clk or posedge reset) begin
+    always_ff @(posedge clk) begin
         if (reset) begin
             for (int r = 0; r < 11; r++)
                 kbd_row[r] <= 9'h1FF;
@@ -199,7 +199,8 @@ module mindset_kbd (
     logic       kbd_p1_wr;
     logic       kbd_p2_wr;
     logic       kbd_bus_rd;
-    logic [7:0] kbd_host_rdata;
+    logic [7:0]  kbd_host_rdata;
+    logic [7:0]  kbd_nvram_rdata;
     logic [11:0] kbd_dbg_pc;
     logic [7:0]  kbd_dbg_a;
     logic [15:0] unused_joy_hi;
@@ -212,7 +213,7 @@ module mindset_kbd (
     logic [15:0] scan_src;
     assign scan_src = {kbd_p2, kbd_p1};
 
-    always_ff @(posedge clk or posedge reset) begin
+    always_ff @(posedge clk) begin
         if (reset) begin
             mouse_cnt_y    <= 8'h00;
             mouse_cnt_x    <= 8'h00;
@@ -321,6 +322,10 @@ module mindset_kbd (
         .host_a0      (1'b0),
         .host_wdata   (8'h00),
         .host_rdata   (kbd_host_rdata),
+        .nvram_wr     (1'b0),
+        .nvram_addr   (7'd0),
+        .nvram_wdata  (8'h00),
+        .nvram_rdata  (kbd_nvram_rdata),
         .dbg_pc       (kbd_dbg_pc),
         .dbg_a        (kbd_dbg_a)
     );

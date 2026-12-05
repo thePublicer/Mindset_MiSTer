@@ -26,7 +26,6 @@
 #include <png.h>
 #endif
 #include "Vmindset_top.h"
-#include "Vmindset_top__Syms.h"
 #include "verilated.h"
 #ifdef USE_TRACE
 #include "verilated_vcd_c.h"
@@ -386,6 +385,9 @@ int main(int argc, char **argv) {
     top.ext_int = 0;
     top.ext_drq = 0;
     top.tmrin = 0;
+    top.nvram_wr = 0;
+    top.nvram_addr = 0;
+    top.nvram_wdata = 0;
     for (int i = 0; i < 8; ++i) tick();
 
     auto load_rom = [&](uint8_t idx, const std::vector<uint8_t> &data) {
@@ -429,8 +431,14 @@ int main(int argc, char **argv) {
             uint8_t buf[128];
             if (nf.read(reinterpret_cast<char *>(buf), 128)) {
                 for (int i = 0; i < 128; ++i) {
-                    top.mindset_top->syscpu->ram[i] = buf[i];
+                    top.nvram_addr = static_cast<uint8_t>(i);
+                    top.nvram_wdata = buf[i];
+                    top.nvram_wr = 1;
+                    tick();
                 }
+                top.nvram_wr = 0;
+                top.nvram_addr = 0;
+                tick();
                 std::printf("Loaded 128-byte System MCU NVRAM: %s\n", nvram_path.c_str());
             }
         }
@@ -665,8 +673,11 @@ int main(int argc, char **argv) {
 
     if (!nvram_path.empty()) {
         uint8_t buf[128];
+        top.nvram_wr = 0;
         for (int i = 0; i < 128; ++i) {
-            buf[i] = top.mindset_top->syscpu->ram[i];
+            top.nvram_addr = static_cast<uint8_t>(i);
+            top.eval();
+            buf[i] = top.nvram_rdata;
         }
         std::ofstream nf(nvram_path, std::ios::binary);
         if (nf && nf.write(reinterpret_cast<const char *>(buf), 128)) {
