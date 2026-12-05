@@ -287,11 +287,37 @@ module i8272_fdc #(
         endcase
     endfunction
 
-    // Compute LBA = ((C * heads + H) * spt) + (R - 1) [+ 1 for tracks > 0 when T0 has 10 sectors]
+    // Helper: check if (C, H, R) exists on the mounted drive geometry.
+    // Mindset Vyper's single-sided format (drv_trk0_spt10=1) has 10 sectors on
+    // Track 0 numbered 1..9, 12 (0x0C) — with R=12 (or sequential R=10) stored
+    // in the 10th Track-0 slot (LBA 9).
+    function automatic logic is_sec_valid(
+        input logic [7:0] c,
+        input logic [7:0] h,
+        input logic [7:0] r,
+        input logic [7:0] c_cnt,
+        input logic [1:0] h_cnt,
+        input logic [4:0] s_cnt,
+        input logic       t0_s10
+    );
+        logic       t0_c0h0;
+        logic [7:0] max_r;
+        t0_c0h0 = t0_s10 && (c == 8'd0) && (h == 8'd0);
+        max_r   = t0_c0h0 ? 8'd10 : {3'd0, s_cnt};
+        if ((c >= c_cnt) || (h >= {6'd0, h_cnt}) || (r == 8'd0))
+            return 1'b0;
+        if ((r <= max_r) || (t0_c0h0 && (r == 8'd12)))
+            return 1'b1;
+        return 1'b0;
+    endfunction
+
+    // Compute LBA = ((C * heads + H) * spt) + sec_ofs [+ 1 for tracks > 0 when T0 has 10 sectors]
+    // On Mindset Vyper (t0_s10=1), Track 0 sectors are numbered 1..9, 12 (0x0C) so R=12 maps to LBA 9.
     logic [31:0] calc_lba;
     always_comb begin
         logic [15:0] track_idx;
         logic [15:0] sec_linear;
+        logic [7:0]  sec_ofs;
         logic [1:0]  h_cnt;
         logic [4:0]  s_cnt;
         logic        t0_s10;
@@ -299,7 +325,8 @@ module i8272_fdc #(
         s_cnt      = cur_us[0] ? drv_spt[1]        : drv_spt[0];
         t0_s10     = cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
         track_idx  = ({8'd0, cur_c} * {14'd0, h_cnt}) + {8'd0, cur_h};
-        sec_linear = (track_idx * {11'd0, s_cnt}) + {8'd0, (cur_r - 8'd1)};
+        sec_ofs    = (t0_s10 && (track_idx == 16'd0) && (cur_r == 8'd12)) ? 8'd9 : (cur_r - 8'd1);
+        sec_linear = (track_idx * {11'd0, s_cnt}) + {8'd0, sec_ofs};
         if (t0_s10 && (track_idx != 16'd0))
             sec_linear = sec_linear + 16'd1;
         calc_lba   = {16'd0, sec_linear};
@@ -532,9 +559,7 @@ module i8272_fdc #(
                     c_cnt  = us[0] ? drv_cyls[1]       : drv_cyls[0];
                     h_cnt  = us[0] ? drv_heads[1]      : drv_heads[0];
                     t0_s10 = us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
-                    s_cnt  = (t0_s10 && (cmd_args[1] == 8'd0) && (cmd_args[2] == 8'd0))
-                             ? 5'd10
-                             : (us[0] ? drv_spt[1] : drv_spt[0]);
+                    s_cnt  = us[0] ? drv_spt[1]        : drv_spt[0];
                     drv_wp = !us[1] && wp[us[0]];
 
                     case (cmd_op5)
@@ -658,10 +683,8 @@ module i8272_fdc #(
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else if ((cmd_args[1] != pcn[us]) ||
-                                         (cmd_args[1] >= c_cnt) ||
-                                         (cmd_args[2] >= {6'd0, h_cnt}) ||
-                                         (cmd_args[3] == 8'd0) ||
-                                         (cmd_args[3] > {3'd0, s_cnt})) begin
+                                         !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
+                                                       c_cnt, h_cnt, s_cnt, t0_s10)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h04; // ND
                                 res_bytes[2] <= (cmd_args[1] != pcn[us]) ? 8'h10 : 8'h00; // WC
@@ -722,10 +745,8 @@ module i8272_fdc #(
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else if ((cmd_args[1] != pcn[us]) ||
-                                         (cmd_args[1] >= c_cnt) ||
-                                         (cmd_args[2] >= {6'd0, h_cnt}) ||
-                                         (cmd_args[3] == 8'd0) ||
-                                         (cmd_args[3] > {3'd0, s_cnt})) begin
+                                         !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
+                                                       c_cnt, h_cnt, s_cnt, t0_s10)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h04; // ND
                                 res_bytes[2] <= (cmd_args[1] != pcn[us]) ? 8'h10 : 8'h00;
@@ -849,12 +870,14 @@ module i8272_fdc #(
                         last_byte = ((byte_idx + 10'd1) >= sec_len);
 
                         if (hit_tc || last_byte) begin
-                            // Advance C/H/R at end of sector
+                            // Advance C/H/R at end of sector (matching i8272A / MAME upd765.cpp:
+                            // increment R whenever R != EOT, even when R > EOT, and wrap on R == EOT)
                             logic [7:0] next_c, next_h, next_r;
                             logic       hit_eot_no_tc;
+                            logic       next_valid;
                             hit_eot_no_tc = 1'b0;
 
-                            if (cur_r < cur_eot) begin
+                            if (cur_r != cur_eot) begin
                                 next_c = cur_c;
                                 next_h = cur_h;
                                 next_r = cur_r + 8'd1;
@@ -863,16 +886,29 @@ module i8272_fdc #(
                                 next_h = 8'd1;
                                 next_r = 8'd1;
                             end else begin
-                                next_c = cur_c + 8'd1;
-                                next_h = cmd_mt ? 8'd0 : cur_h;
-                                next_r = 8'd1;
-                                if (!hit_tc)
+                                if (!hit_tc) begin
+                                    next_c        = cur_c;
+                                    next_h        = cur_h;
+                                    next_r        = cur_r;
                                     hit_eot_no_tc = 1'b1;
+                                end else begin
+                                    next_c = cur_c + 8'd1;
+                                    next_h = cmd_mt ? 8'd0 : cur_h;
+                                    next_r = 8'd1;
+                                end
                             end
 
                             cur_c <= next_c;
                             cur_h <= next_h;
                             cur_r <= next_r;
+
+                            next_valid = is_sec_valid(
+                                next_c, next_h, next_r,
+                                cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
+                                cur_us[0] ? drv_heads[1]      : drv_heads[0],
+                                cur_us[0] ? drv_spt[1]        : drv_spt[0],
+                                cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0]
+                            );
 
                             if (hit_tc || hit_eot_no_tc) begin
                                 res_bytes[0] <= {hit_eot_no_tc ? 2'b01 : 2'b00, 3'b000, cur_hd, cur_us};
@@ -886,6 +922,18 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
+                            end else if (!next_valid) begin
+                                res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
+                                res_bytes[1] <= 8'h04; // ND
+                                res_bytes[2] <= 8'h00;
+                                res_bytes[3] <= next_c;
+                                res_bytes[4] <= next_h;
+                                res_bytes[5] <= next_r;
+                                res_bytes[6] <= cur_n;
+                                res_idx      <= 3'd0;
+                                res_total    <= 3'd7;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else begin
                                 // Multi-sector read: fetch next sector
                                 state <= ST_SD_RD_REQ;
@@ -999,12 +1047,13 @@ module i8272_fdc #(
                                 state   <= ST_FMT_ID_XFER;
                             end
                         end else begin
-                            // Advance C/H/R after WRITE DATA sector commit
+                            // Advance C/H/R after WRITE DATA sector commit (matching i8272A / MAME upd765.cpp)
                             logic [7:0] next_c, next_h, next_r;
                             logic       hit_eot_no_tc;
+                            logic       next_valid;
                             hit_eot_no_tc = 1'b0;
 
-                            if (cur_r < cur_eot) begin
+                            if (cur_r != cur_eot) begin
                                 next_c = cur_c;
                                 next_h = cur_h;
                                 next_r = cur_r + 8'd1;
@@ -1013,16 +1062,29 @@ module i8272_fdc #(
                                 next_h = 8'd1;
                                 next_r = 8'd1;
                             end else begin
-                                next_c = cur_c + 8'd1;
-                                next_h = cmd_mt ? 8'd0 : cur_h;
-                                next_r = 8'd1;
-                                if (!tc_latched)
+                                if (!tc_latched) begin
+                                    next_c        = cur_c;
+                                    next_h        = cur_h;
+                                    next_r        = cur_r;
                                     hit_eot_no_tc = 1'b1;
+                                end else begin
+                                    next_c = cur_c + 8'd1;
+                                    next_h = cmd_mt ? 8'd0 : cur_h;
+                                    next_r = 8'd1;
+                                end
                             end
 
                             cur_c <= next_c;
                             cur_h <= next_h;
                             cur_r <= next_r;
+
+                            next_valid = is_sec_valid(
+                                next_c, next_h, next_r,
+                                cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
+                                cur_us[0] ? drv_heads[1]      : drv_heads[0],
+                                cur_us[0] ? drv_spt[1]        : drv_spt[0],
+                                cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0]
+                            );
 
                             if (tc_latched || hit_eot_no_tc) begin
                                 res_bytes[0] <= {hit_eot_no_tc ? 2'b01 : 2'b00, 3'b000, cur_hd, cur_us};
@@ -1036,6 +1098,18 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
+                            end else if (!next_valid) begin
+                                res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
+                                res_bytes[1] <= 8'h04; // ND
+                                res_bytes[2] <= 8'h00;
+                                res_bytes[3] <= next_c;
+                                res_bytes[4] <= next_h;
+                                res_bytes[5] <= next_r;
+                                res_bytes[6] <= cur_n;
+                                res_idx      <= 3'd0;
+                                res_total    <= 3'd7;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end else begin
                                 byte_idx <= 10'd0;
                                 state    <= ST_EXEC_WR_XFER;

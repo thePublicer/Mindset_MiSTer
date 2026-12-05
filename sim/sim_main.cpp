@@ -156,7 +156,10 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     for (const auto &s : sectors) {
         if (s.sec == 0) continue;
         size_t track_idx = static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head);
-        size_t lba = track_idx * static_cast<size_t>(spt) + static_cast<size_t>(s.sec - 1);
+        size_t sec_ofs = (vyper_t0_10 && track_idx == 0 && s.sec == 12)
+                         ? 9ULL
+                         : static_cast<size_t>(s.sec - 1);
+        size_t lba = track_idx * static_cast<size_t>(spt) + sec_ofs;
         if (vyper_t0_10 && track_idx > 0) lba += 1;
         size_t dst = lba * 512ULL;
         if (dst < raw.size()) {

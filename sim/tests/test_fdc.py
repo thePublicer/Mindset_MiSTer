@@ -363,6 +363,41 @@ async def test_fdc_single_sided_vyper_geometry(dut):
     s = await dma_read_one(cyl=0, sec=10, eot=10)
     assert s[0] == 9 and s[511] == (9 ^ 0xA5)
 
+    # Track 0 Sector 12 (0x0C, Vyper copy-protection sector) with EOT=8 -> LBA 9
+    await send_cmd(dut, [0x0F, 0x00, 0])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    await read_result(dut, 2)
+    await clear_irq(dut)
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x00, 0, 0, 12, 2, 8, 0x2A, 0xFF])
+    s12 = bytearray()
+    for _ in range(4000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            val = int(dut.dma_rdata.value)
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+            await RisingEdge(dut.clk)
+            s12.append(val)
+            if len(s12) == 512:
+                break
+        else:
+            await RisingEdge(dut.clk)
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 0, 0, 13, 2], f"T0 R=12 EOT=8 result mismatch: {res}"
+    assert s12[0] == 9 and s12[511] == (9 ^ 0xA5), "T0 R=12 must map to LBA 9"
+    await clear_irq(dut)
+
+    # Track 0 Sector 11 -> must fail with ND (ST0=0x40, ST1=0x04)
+    await send_cmd(dut, [0x66, 0x00, 0, 0, 11, 2, 8, 0x2A, 0xFF])
+    await wait_fdc_int(dut)
+    res = await read_result(dut, 7)
+    assert res[0] == 0x40 and res[1] == 0x04, f"Expected T0 R=11 ND error, got {res}"
+    await clear_irq(dut)
+
     # Track 1 Sector 1 -> LBA 10 (NOT LBA 18 from mistaken 2-head geometry!)
     s = await dma_read_one(cyl=1, sec=1, eot=9)
     assert s[0] == 10 and s[511] == (10 ^ 0xA5)
@@ -371,7 +406,36 @@ async def test_fdc_single_sided_vyper_geometry(dut):
     s = await dma_read_one(cyl=2, sec=1, eot=9)
     assert s[0] == 19 and s[511] == (19 ^ 0xA5)
 
+    # Track 34 Sector 9 with EOT=8 (exact Vyper BIOS read) -> LBA 315, result R=10
+    await send_cmd(dut, [0x0F, 0x00, 34])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    await read_result(dut, 2)
+    await clear_irq(dut)
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x00, 34, 0, 9, 2, 8, 0x2A, 0xFF])
+    s34 = bytearray()
+    for _ in range(4000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            val = int(dut.dma_rdata.value)
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+            await RisingEdge(dut.clk)
+            s34.append(val)
+            if len(s34) == 512:
+                break
+        else:
+            await RisingEdge(dut.clk)
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 34, 0, 10, 2], f"T34 R=9 EOT=8 result mismatch: {res}"
+    assert s34[0] == (315 & 0xFF) and s34[1] == (315 >> 8)
+    await clear_irq(dut)
+
     # Track 39 Sector 9 -> LBA 360 (0x0168)
     s = await dma_read_one(cyl=39, sec=9, eot=9)
     assert s[0] == (360 & 0xFF) and s[1] == (360 >> 8)
+
 
