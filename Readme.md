@@ -52,9 +52,42 @@ open("boot.rom", "wb").write(out)
 - **Hardware**: Stereo Sound Module (Enabled/Disabled), RS-232 Serial Module (Enabled/Disabled)
 - **Audio & Video**: Aspect ratio (Original 4:3, Full Screen, Custom), Integer Scaling (`video_freak`), Scanlines (None/25%/50%/75%), Stereo Mix (None/25%/50%/100%), Gamma Correction (`video_mixer`)
 
-## Simulation & Verification (Linux)
+## Simulation & Verification (Linux, macOS & Windows)
 
-Requires `verilator`, `cocotb<2`, `pytest`, `libpng-dev`, and Python `Pillow`:
+The Verilator + cocotb + pytest simulation and verification suite runs natively on **Linux**, **macOS** (Apple Silicon & Intel via Homebrew), and **Windows** (MSYS2 UCRT64 or WSL2). `libpng` is auto-detected via `pkg-config` and falls back to a built-in zero-dependency PNG writer when unavailable (`USE_LIBPNG=0`).
+
+### Linux (Ubuntu / Debian)
+
+```bash
+sudo apt-get install -y verilator libpng-dev pkg-config python3-venv
+python3 -m venv .venv && source .venv/bin/activate
+pip install "cocotb<2" pytest pillow
+
+# Run full verification suite (lint + all 24 unit/system/frame tests)
+make -C sim test
+```
+
+### macOS (Apple Silicon & Intel via Homebrew)
+
+```bash
+./sim/setup_macos.sh
+source .venv/bin/activate
+make -C sim test
+```
+
+### Windows (MSYS2 UCRT64 — Native PowerShell)
+
+1. Install [MSYS2](https://www.msys2.org/) (e.g. `winget install --id MSYS2.MSYS2 -e`).
+2. Run the setup and verification scripts from PowerShell:
+
+```powershell
+.\sim\setup_windows.ps1
+.\sim\run_sim.ps1 test
+```
+
+*(Alternatively, on Windows with **WSL2**, follow the Linux instructions above.)*
+
+### Individual Targets & Standalone Simulator
 
 ```bash
 # Lint all RTL with Verilator (-Wall)
@@ -69,6 +102,7 @@ make -C sim test
 
 Running the C++ simulator directly with real Mindset ROMs and a boot floppy:
 ```bash
+# Linux / macOS (on Windows MSYS2, use ./sim/build/Vmindset_top.exe)
 ./sim/build/Vmindset_top \
   --bios boot.rom \
   --floppy-a dos.img \

@@ -49,3 +49,5 @@ sim/*.png
 sim/results.xml
 **/__pycache__/
 .pytest_cache/
+.venv/
+.venv*/

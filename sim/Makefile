@@ -1,9 +1,42 @@
 # Mindset MiSTer FPGA Core - Simulation & Verification Makefile
-ROOT_DIR   := $(abspath ..)
+# Cross-platform: Linux, macOS (Homebrew), Windows (MSYS2 UCRT64 / WSL2)
+
+UNAME_S := $(shell uname -s 2>/dev/null || echo Unknown)
+ifneq (,$(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S))$(findstring CYGWIN,$(UNAME_S)))
+  IS_WINDOWS := 1
+  EXEEXT     := .exe
+  S80X86_ROM_DIR := $(shell cygpath -m "$(abspath ../rtl/s80x86)")
+else
+  IS_WINDOWS := 0
+  EXEEXT     :=
+  S80X86_ROM_DIR := $(abspath ../rtl/s80x86)
+endif
+
+# Relative paths avoid Windows drive-letter colons in Make rules on MSYS2.
+ROOT_DIR   := ..
 RTL_DIR    := $(ROOT_DIR)/rtl
 S80X86_DIR := $(RTL_DIR)/s80x86
-BUILD_DIR  := $(CURDIR)/build
+BUILD_DIR  := build
 VERILATOR  ?= verilator
+PYTHON     ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
+USE_LIBPNG ?= auto
+
+# Auto-detect libpng via pkg-config; fall back to built-in zero-dependency PNG writer
+ifeq ($(USE_LIBPNG),auto)
+  HAVE_LIBPNG := $(shell pkg-config --exists libpng 2>/dev/null && echo 1 || echo 0)
+else
+  HAVE_LIBPNG := $(USE_LIBPNG)
+endif
+
+ifeq ($(HAVE_LIBPNG),1)
+  PNG_CFLAGS  := -DUSE_LIBPNG $(shell pkg-config --cflags libpng)
+  PNG_LDFLAGS := $(shell pkg-config --libs libpng)
+else
+  PNG_CFLAGS  :=
+  PNG_LDFLAGS :=
+endif
+
+SIM_BIN := $(BUILD_DIR)/Vmindset_top$(EXEEXT)
 
 S80X86_SRCS := \
 	$(S80X86_DIR)/config.v \
@@ -75,10 +108,15 @@ CORE_SRCS := \
 VFLAGS := \
 	-Wall \
 	-Wno-GENUNNAMED \
-	-DMICROCODE_ROM_PATH=\"$(S80X86_DIR)\" \
+	-DMICROCODE_ROM_PATH=\"$(S80X86_ROM_DIR)\" \
 	-I$(S80X86_DIR) \
 	-I$(S80X86_DIR)/alu \
 	-I$(RTL_DIR)
+
+# Portable JUnit XML check (works identically on Linux, macOS, and Windows)
+define check_xml
+	@$(PYTHON) -c "import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); fails = root.findall('.//failure') + root.findall('.//error'); sys.exit(1 if fails else 0)" $(1)
+endef
 
 .PHONY: all lint sim test test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame clean
 
@@ -87,59 +125,59 @@ all: lint sim
 lint:
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module mindset_top $(CORE_SRCS)
 
-$(BUILD_DIR)/Vmindset_top: $(CORE_SRCS) $(CURDIR)/sim_main.cpp
+$(SIM_BIN): $(CORE_SRCS) sim_main.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build --trace -j 0 \
 		--Mdir $(BUILD_DIR) \
 		--top-module mindset_top \
 		$(VFLAGS) \
-		-CFLAGS "-O2 $(shell pkg-config --cflags libpng)" \
-		-LDFLAGS "$(shell pkg-config --libs libpng)" \
-		$(CORE_SRCS) $(CURDIR)/sim_main.cpp
+		-CFLAGS "-O2 $(PNG_CFLAGS)" \
+		$(if $(strip $(PNG_LDFLAGS)),-LDFLAGS "$(PNG_LDFLAGS)") \
+		$(CORE_SRCS) sim_main.cpp
 
-sim: $(BUILD_DIR)/Vmindset_top
+sim: $(SIM_BIN)
 
 test-clocks:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.clocks
-	@! grep -q "<failure" $(CURDIR)/tests/results_clocks.xml
+	$(MAKE) -f tests/Makefile.clocks PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_clocks.xml)
 
 test-pcb:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.pcb
-	@! grep -q "<failure" $(CURDIR)/tests/results_pcb.xml
+	$(MAKE) -f tests/Makefile.pcb PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_pcb.xml)
 
 test-vdp:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.vdp
-	@! grep -q "<failure" $(CURDIR)/tests/results_vdp.xml
+	$(MAKE) -f tests/Makefile.vdp PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_vdp.xml)
 
 test-gcp:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.gcp
-	@! grep -q "<failure" $(CURDIR)/tests/results_gcp.xml
+	$(MAKE) -f tests/Makefile.gcp PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_gcp.xml)
 
 test-mcu:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.mcu
-	@! grep -q "<failure" $(CURDIR)/tests/results_mcu.xml
-	$(MAKE) -f $(CURDIR)/tests/Makefile.sound
-	@! grep -q "<failure" $(CURDIR)/tests/results_sound.xml
-	$(MAKE) -f $(CURDIR)/tests/Makefile.kbd
-	@! grep -q "<failure" $(CURDIR)/tests/results_kbd.xml
+	$(MAKE) -f tests/Makefile.mcu PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_mcu.xml)
+	$(MAKE) -f tests/Makefile.sound PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_sound.xml)
+	$(MAKE) -f tests/Makefile.kbd PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_kbd.xml)
 
 test-fdc:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.fdc
-	@! grep -q "<failure" $(CURDIR)/tests/results_fdc.xml
+	$(MAKE) -f tests/Makefile.fdc PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_fdc.xml)
 
 test-rs232:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.rs232
-	@! grep -q "<failure" $(CURDIR)/tests/results_rs232.xml
+	$(MAKE) -f tests/Makefile.rs232 PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_rs232.xml)
 
 test-cpu:
-	$(MAKE) -f $(CURDIR)/tests/Makefile.cpu
-	@! grep -q "<failure" $(CURDIR)/tests/results_cpu.xml
+	$(MAKE) -f tests/Makefile.cpu PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_cpu.xml)
 
 test-frame: sim
-	pytest -q $(CURDIR)/tests/test_top_frame.py
+	$(PYTHON) -m pytest -q tests/test_top_frame.py
 
 test: lint test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame
 
 clean:
-	rm -rf $(BUILD_DIR) $(CURDIR)/sim_build $(CURDIR)/results.xml $(CURDIR)/*.vcd $(CURDIR)/*.png
-	rm -rf $(CURDIR)/tests/sim_build* $(CURDIR)/tests/results*.xml $(CURDIR)/tests/__pycache__
+	rm -rf $(BUILD_DIR) sim_build results.xml *.vcd *.png
+	rm -rf tests/sim_build* tests/results*.xml tests/__pycache__

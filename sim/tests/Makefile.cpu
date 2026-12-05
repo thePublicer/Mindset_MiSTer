@@ -1,8 +1,4 @@
-SIM := verilator
-TOPLEVEL_LANG := verilog
-ROOT_DIR := $(abspath ..)
-RTL_DIR := $(ROOT_DIR)/rtl
-S80X86_DIR := $(RTL_DIR)/s80x86
+include tests/common.mk
 
 VERILOG_SOURCES := \
 	$(S80X86_DIR)/config.v \
@@ -70,9 +66,8 @@ VERILOG_SOURCES := \
 
 TOPLEVEL := mindset_top
 MODULE := test_cpu_smoke
-EXTRA_ARGS := -Wall -Wno-GENUNNAMED -DMICROCODE_ROM_PATH=\"$(S80X86_DIR)\" -I$(S80X86_DIR) -I$(S80X86_DIR)/alu -I$(RTL_DIR)
-SIM_BUILD := $(CURDIR)/tests/sim_build_cpu
-COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_cpu.xml
-export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+EXTRA_ARGS := -Wall -Wno-GENUNNAMED -DMICROCODE_ROM_PATH=\"$(S80X86_ROM_DIR)\" -I$(S80X86_DIR) -I$(S80X86_DIR)/alu -I$(RTL_DIR)
+SIM_BUILD := tests/sim_build_cpu
+COCOTB_RESULTS_FILE := tests/results_cpu.xml
 
-include $(shell cocotb-config --makefiles)/Makefile.sim
+include $(COCOTB_MAKEFILES)/Makefile.sim

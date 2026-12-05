@@ -4,7 +4,11 @@ from pathlib import Path
 from PIL import Image
 
 SIM_DIR = Path(__file__).resolve().parent.parent
-SIM_BIN = SIM_DIR / "build" / "Vmindset_top"
+SIM_BIN = (
+    SIM_DIR / "build" / "Vmindset_top.exe"
+    if (SIM_DIR / "build" / "Vmindset_top.exe").exists()
+    else SIM_DIR / "build" / "Vmindset_top"
+)
 
 
 def sw16(v: int) -> int:

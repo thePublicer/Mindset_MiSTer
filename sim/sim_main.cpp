@@ -11,6 +11,8 @@
 //    --log-io                  Print I/O port writes/reads to stdout
 //============================================================================
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -20,7 +22,9 @@
 #include <string>
 #include <vector>
 
+#ifdef USE_LIBPNG
 #include <png.h>
+#endif
 #include "Vmindset_top.h"
 #include "verilated.h"
 #include "verilated_vcd_c.h"
@@ -46,6 +50,7 @@ bool read_file(const std::string &path, std::vector<uint8_t> &out) {
     return true;
 }
 
+#ifdef USE_LIBPNG
 bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t> &rgb) {
     FILE *fp = std::fopen(path.c_str(), "wb");
     if (!fp) {
@@ -83,6 +88,99 @@ bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t>
     std::fclose(fp);
     return true;
 }
+#else
+// Zero-dependency RFC 2083 PNG writer (uncompressed zlib stored blocks)
+// Used automatically when libpng is unavailable (e.g. minimal macOS/Windows setups).
+uint32_t png_crc32(const uint8_t *data, size_t len) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        c ^= data[i];
+        for (int k = 0; k < 8; ++k) {
+            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        }
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+void append_be32(std::vector<uint8_t> &buf, uint32_t v) {
+    buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    buf.push_back(static_cast<uint8_t>(v & 0xFF));
+}
+
+void append_png_chunk(std::vector<uint8_t> &out, const char type[4], const std::vector<uint8_t> &payload) {
+    append_be32(out, static_cast<uint32_t>(payload.size()));
+    size_t type_pos = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), payload.begin(), payload.end());
+    uint32_t crc = png_crc32(out.data() + type_pos, 4 + payload.size());
+    append_be32(out, crc);
+}
+
+bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t> &rgb) {
+    const size_t stride = static_cast<size_t>(w) * 3;
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(h) * (stride + 1));
+    for (int y = 0; y < h; ++y) {
+        raw.push_back(0x00); // Filter type 0 (None)
+        const uint8_t *row = &rgb[static_cast<size_t>(y) * stride];
+        raw.insert(raw.end(), row, row + stride);
+    }
+
+    // Wrap raw filtered scanlines in a valid zlib stream (DEFLATE stored blocks)
+    std::vector<uint8_t> zstream;
+    zstream.reserve(raw.size() + (raw.size() / 65535 + 1) * 5 + 6);
+    zstream.push_back(0x78); // CMF: deflate, 32K window
+    zstream.push_back(0x01); // FLG: no dict, check bits valid (0x7801 % 31 == 0)
+
+    uint32_t s1 = 1, s2 = 0;
+    for (uint8_t b : raw) {
+        s1 = (s1 + b) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t chunk = std::min<size_t>(65535u, raw.size() - pos);
+        uint8_t bfinal = (pos + chunk == raw.size()) ? 0x01u : 0x00u;
+        uint16_t len = static_cast<uint16_t>(chunk);
+        uint16_t nlen = static_cast<uint16_t>(~len);
+        zstream.push_back(bfinal);
+        zstream.push_back(static_cast<uint8_t>(len & 0xFF));
+        zstream.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+        zstream.push_back(static_cast<uint8_t>(nlen & 0xFF));
+        zstream.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFF));
+        zstream.insert(zstream.end(), raw.begin() + static_cast<ptrdiff_t>(pos),
+                       raw.begin() + static_cast<ptrdiff_t>(pos + chunk));
+        pos += chunk;
+    }
+    append_be32(zstream, (s2 << 16) | s1);
+
+    std::vector<uint8_t> png;
+    static const uint8_t sig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    png.insert(png.end(), sig, sig + 8);
+
+    std::vector<uint8_t> ihdr;
+    append_be32(ihdr, static_cast<uint32_t>(w));
+    append_be32(ihdr, static_cast<uint32_t>(h));
+    ihdr.push_back(8); // bit depth
+    ihdr.push_back(2); // color type: Truecolor RGB
+    ihdr.push_back(0); // compression method
+    ihdr.push_back(0); // filter method
+    ihdr.push_back(0); // interlace: none
+    append_png_chunk(png, "IHDR", ihdr);
+    append_png_chunk(png, "IDAT", zstream);
+    append_png_chunk(png, "IEND", {});
+
+    std::ofstream f(path, std::ios::binary);
+    if (!f || !f.write(reinterpret_cast<const char *>(png.data()), static_cast<std::streamsize>(png.size()))) {
+        std::cerr << "Error: cannot write PNG output: " << path << "\n";
+        return false;
+    }
+    return true;
+}
+#endif
 
 } // namespace
 

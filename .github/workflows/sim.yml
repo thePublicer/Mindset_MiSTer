@@ -1,0 +1,111 @@
+name: Simulation & Verification
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Verilator and libpng
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y verilator libpng-dev pkg-config
+
+      - name: Set up Python environment
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "cocotb<2" pytest pillow
+
+      - name: Run full verification suite (with libpng)
+        run: make -C sim test
+
+      - name: Verify built-in zero-dependency PNG writer
+        run: |
+          make -C sim clean
+          make -C sim sim test-frame USE_LIBPNG=0
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Verilator and libpng via Homebrew
+        run: brew install verilator libpng pkg-config
+
+      - name: Set up Python environment
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "cocotb<2" pytest pillow
+
+      - name: Run full verification suite (with libpng)
+        run: make -C sim test
+
+      - name: Verify built-in zero-dependency PNG writer
+        run: |
+          make -C sim clean
+          make -C sim sim test-frame USE_LIBPNG=0
+
+  windows:
+    name: Windows (MSYS2 UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-verilator
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-python-pillow
+            mingw-w64-ucrt-x86_64-python-pytest
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Install cocotb in MSYS2 UCRT64 venv
+        run: |
+          python3 -m venv --system-site-packages .venv-win
+          if [ -x .venv-win/bin/python ]; then
+            VENV_PY=.venv-win/bin/python
+          else
+            VENV_PY=.venv-win/Scripts/python.exe
+          fi
+          "$VENV_PY" -m pip install --upgrade pip
+          "$VENV_PY" -m pip install "cocotb<2"
+
+      - name: Run full verification suite (with libpng)
+        run: |
+          if [ -f .venv-win/bin/activate ]; then source .venv-win/bin/activate; else source .venv-win/Scripts/activate; fi
+          make -C sim test
+
+      - name: Verify built-in zero-dependency PNG writer
+        run: |
+          if [ -f .venv-win/bin/activate ]; then source .venv-win/bin/activate; else source .venv-win/Scripts/activate; fi
+          make -C sim clean
+          make -C sim sim test-frame USE_LIBPNG=0

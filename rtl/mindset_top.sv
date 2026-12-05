@@ -854,7 +854,7 @@ module mindset_top (
     /* verilator lint_on UNUSEDSIGNAL */
 
     mcs48_upi41 #(
-        .IS_UPI41(1'b1)
+        .IS_UPI41(1)
     ) syscpu (
         .clk          (clk_sys),
         .reset        (cpu_reset),

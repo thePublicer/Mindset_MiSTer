@@ -16,7 +16,7 @@
 `default_nettype none
 
 module mcs48_upi41 #(
-    parameter bit IS_UPI41 = 1'b0
+    parameter int IS_UPI41 = 0
 ) (
     input  logic        clk,
     input  logic        reset,
@@ -56,6 +56,8 @@ module mcs48_upi41 #(
     output logic [11:0] dbg_pc,
     output logic [7:0]  dbg_a
 );
+
+    localparam bit UPI41_EN = (IS_UPI41 != 0);
 
     // -------------------------------------------------------------------------
     // 2 KB Synchronous Program ROM (M10K BRAM)
@@ -140,7 +142,7 @@ module mcs48_upi41 #(
     function automatic logic [11:0] pc_inc(input logic [11:0] p);
         logic [10:0] lo_next;
         lo_next = p[10:0] + 11'd1;
-        return {IS_UPI41 ? 1'b0 : p[11], lo_next};
+        return {UPI41_EN ? 1'b0 : p[11], lo_next};
     endfunction
 
     function automatic logic [6:0] reg_addr(input logic bank, input logic [2:0] r);
@@ -149,11 +151,11 @@ module mcs48_upi41 #(
 
     // UPI-41 P2 output flag overlay (without modifying p2_latch)
     logic [7:0] p2_mask;
-    assign p2_mask = (IS_UPI41 && dma_enabled) ? 8'h3F : 8'hFF;
+    assign p2_mask = (UPI41_EN && dma_enabled) ? 8'h3F : 8'hFF;
 
     always_comb begin
         p2_out = p2_latch;
-        if (IS_UPI41 && flags_enabled) begin
+        if (UPI41_EN && flags_enabled) begin
             if (!sts_obf) p2_out[4] = 1'b0;
             if (sts_ibf)  p2_out[5] = 1'b0;
         end
@@ -162,7 +164,7 @@ module mcs48_upi41 #(
     logic [7:0] p2_in_eff;
     always_comb begin
         p2_in_eff = p2_in;
-        if (IS_UPI41 && flags_enabled) begin
+        if (UPI41_EN && flags_enabled) begin
             if (!sts_obf) p2_in_eff[4] = 1'b0;
             if (sts_ibf)  p2_in_eff[5] = 1'b0;
         end
@@ -207,11 +209,11 @@ module mcs48_upi41 #(
 
             // MCS-48 only 2-cycle instructions (1-cycle or illegal on UPI-41)
             8'h02, 8'h08, 8'h80, 8'h81, 8'h88, 8'h90, 8'h91, 8'h98:
-                return !IS_UPI41;
+                return !UPI41_EN;
 
             // UPI-41 only 2-cycle instruction (JNIBF; illegal/1-cycle on MCS-48)
             8'hD6:
-                return IS_UPI41;
+                return UPI41_EN;
 
             default:
                 return 1'b0;
@@ -233,10 +235,10 @@ module mcs48_upi41 #(
                 return 1'b1;
 
             8'h88, 8'h98:
-                return !IS_UPI41;
+                return !UPI41_EN;
 
             8'hD6:
-                return IS_UPI41;
+                return UPI41_EN;
 
             default:
                 return 1'b0;
@@ -280,7 +282,7 @@ module mcs48_upi41 #(
 
     // Pending external/IBF interrupt source
     logic ext_irq_req;
-    assign ext_irq_req = IS_UPI41 ? sts_ibf : irq_in;
+    assign ext_irq_req = UPI41_EN ? sts_ibf : irq_in;
 
     // Reusable ADD / ADDC combinational result
     logic [7:0] add_op;
@@ -454,7 +456,7 @@ module mcs48_upi41 #(
                             8'h00: ; // NOP
 
                             8'h02: begin // OUT DBB, A (UPI-41 only; MCS-48 is 2-cycle)
-                                if (IS_UPI41) begin
+                                if (UPI41_EN) begin
                                     dbbo    <= acc;
                                     sts_obf <= 1'b1;
                                 end
@@ -475,7 +477,7 @@ module mcs48_upi41 #(
                                 ram[ri_ptr] <= acc;
                             end
                             8'h22: begin // IN A, DBB (UPI-41 only)
-                                if (IS_UPI41) begin
+                                if (UPI41_EN) begin
                                     acc     <= dbbi;
                                     sts_ibf <= 1'b0;
                                 end
@@ -549,7 +551,7 @@ module mcs48_upi41 #(
 
                             8'h85: f0 <= 1'b0; // CLR F0
                             8'h90: begin // MOV STS, A (UPI-41 only; MCS-48 MOVX is 2-cycle)
-                                if (IS_UPI41)
+                                if (UPI41_EN)
                                     sts_hi <= acc[7:4];
                             end
                             8'h95: f0 <= ~f0;   // CPL F0
@@ -584,7 +586,7 @@ module mcs48_upi41 #(
                                 acc <= acc ^ ram[reg_addr(bs, opcode[2:0])];
 
                             8'hE5: begin
-                                if (IS_UPI41)
+                                if (UPI41_EN)
                                     dma_enabled <= 1'b1; // EN DMA
                                 else
                                     a11 <= 1'b0;         // SEL MB0
@@ -593,7 +595,7 @@ module mcs48_upi41 #(
 
                             8'hF0, 8'hF1: acc <= ram[ri_ptr]; // MOV A, @Ri
                             8'hF5: begin
-                                if (IS_UPI41)
+                                if (UPI41_EN)
                                     flags_enabled <= 1'b1; // EN FLAGS
                                 else
                                     a11 <= 1'b1;           // SEL MB1
@@ -628,7 +630,7 @@ module mcs48_upi41 #(
                     state <= ST_WAIT_C1;
                     case (opcode)
                         8'h02: begin // OUTL BUS, A (MCS-48)
-                            if (!IS_UPI41)
+                            if (!UPI41_EN)
                                 bus_latch <= acc;
                         end
                         8'h03, 8'h13: begin // ADD / ADDC A, #n
@@ -638,10 +640,10 @@ module mcs48_upi41 #(
                         end
                         8'h04, 8'h24, 8'h44, 8'h64,
                         8'h84, 8'hA4, 8'hC4, 8'hE4: begin // JMP page
-                            pc <= {(IS_UPI41 || irq_in_progress) ? 1'b0 : a11, opcode[7:5], arg};
+                            pc <= {(UPI41_EN || irq_in_progress) ? 1'b0 : a11, opcode[7:5], arg};
                         end
                         8'h08: begin // INS A, BUS (MCS-48)
-                            if (!IS_UPI41) begin
+                            if (!UPI41_EN) begin
                                 acc          <= bus_in;
                                 bus_rd_pulse <= 1'b1;
                             end
@@ -662,7 +664,7 @@ module mcs48_upi41 #(
                         8'h94, 8'hB4, 8'hD4, 8'hF4: begin // CALL page
                             ram[sp_push_lo_addr] <= pc[7:0];
                             call_ret_pch         <= pc[11:8];
-                            call_target          <= {(IS_UPI41 || irq_in_progress) ? 1'b0 : a11, opcode[7:5], arg};
+                            call_target          <= {(UPI41_EN || irq_in_progress) ? 1'b0 : a11, opcode[7:5], arg};
                             state                <= ST_CALL_PUSH2;
                         end
 
@@ -691,17 +693,17 @@ module mcs48_upi41 #(
                         8'h80, 8'h81: acc <= 8'hFF;                   // MOVX A, @Ri (stubbed external data)
                         8'h83: begin // RET
                             pc <= {
-                                (IS_UPI41 || irq_in_progress) ? 1'b0 : ram[sp_pop_hi_addr][3],
+                                (UPI41_EN || irq_in_progress) ? 1'b0 : ram[sp_pop_hi_addr][3],
                                 ram[sp_pop_hi_addr][2:0],
                                 ram[sp_pop_lo_addr]
                             };
                             sp <= sp_dec;
                         end
                         8'h86: begin // JNI (MCS-48) / JOBF (UPI-41)
-                            if (IS_UPI41 ? sts_obf : irq_in)
+                            if (UPI41_EN ? sts_obf : irq_in)
                                 pc <= {pch_saved, arg};
                         end
-                        8'h88: if (!IS_UPI41) bus_latch <= bus_in | arg; // ORL BUS, #n
+                        8'h88: if (!UPI41_EN) bus_latch <= bus_in | arg; // ORL BUS, #n
                         8'h89: begin // ORL P1, #n
                             p1_latch    <= p1_latch | arg;
                             p1_wr_pulse <= 1'b1;
@@ -715,7 +717,7 @@ module mcs48_upi41 #(
                         8'h93: begin // RETR
                             irq_in_progress <= 1'b0;
                             pc <= {
-                                IS_UPI41 ? 1'b0 : ram[sp_pop_hi_addr][3],
+                                UPI41_EN ? 1'b0 : ram[sp_pop_hi_addr][3],
                                 ram[sp_pop_hi_addr][2:0],
                                 ram[sp_pop_lo_addr]
                             };
@@ -726,7 +728,7 @@ module mcs48_upi41 #(
                             sp <= sp_dec;
                         end
                         8'h96: if (acc != 8'h00) pc <= {pch_saved, arg}; // JNZ
-                        8'h98: if (!IS_UPI41) bus_latch <= bus_in & arg; // ANL BUS, #n
+                        8'h98: if (!UPI41_EN) bus_latch <= bus_in & arg; // ANL BUS, #n
                         8'h99: begin // ANL P1, #n
                             p1_latch    <= p1_latch & arg;
                             p1_wr_pulse <= 1'b1;
@@ -746,7 +748,7 @@ module mcs48_upi41 #(
 
                         8'hC6: if (acc == 8'h00) pc <= {pch_saved, arg}; // JZ
                         8'hD3: acc <= acc ^ arg;                         // XRL A, #n
-                        8'hD6: if (IS_UPI41 && !sts_ibf) pc <= {pch_saved, arg}; // JNIBF
+                        8'hD6: if (UPI41_EN && !sts_ibf) pc <= {pch_saved, arg}; // JNIBF
                         8'hE3: acc <= arg;                               // MOVP3 A, @A
                         8'hE6: if (!cy) pc <= {pch_saved, arg};          // JNC
                         8'hE8, 8'hE9, 8'hEA, 8'hEB,
@@ -798,7 +800,7 @@ module mcs48_upi41 #(
             //  MCU simultaneously cleared IBF, and host_rd clears OBF unless MCU
             //  simultaneously wrote a fresh byte via OUT DBB, A)
             // -----------------------------------------------------------------
-            if (IS_UPI41) begin
+            if (UPI41_EN) begin
                 if (host_rd && !host_a0) begin
                     if (!(state == ST_EXEC_C1 && opcode == 8'h02))
                         sts_obf <= 1'b0;

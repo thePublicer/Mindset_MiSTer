@@ -1,14 +1,12 @@
-SIM := verilator
-TOPLEVEL_LANG := verilog
-ROOT_DIR := $(abspath ..)
+include tests/common.mk
+
 VERILOG_SOURCES := \
-	$(ROOT_DIR)/rtl/mcs48_upi41.sv \
-	$(ROOT_DIR)/rtl/mindset_sound.sv
+	$(RTL_DIR)/mcs48_upi41.sv \
+	$(RTL_DIR)/mindset_sound.sv
 TOPLEVEL := mindset_sound
 MODULE := test_sound
 EXTRA_ARGS := -Wall -Wno-GENUNNAMED
-SIM_BUILD := $(CURDIR)/tests/sim_build_sound
-COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_sound.xml
-export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+SIM_BUILD := tests/sim_build_sound
+COCOTB_RESULTS_FILE := tests/results_sound.xml
 
-include $(shell cocotb-config --makefiles)/Makefile.sim
+include $(COCOTB_MAKEFILES)/Makefile.sim

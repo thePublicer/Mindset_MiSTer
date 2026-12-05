@@ -296,7 +296,7 @@ module mindset_kbd (
     // Intel i8749 Keyboard MCU (@ 6.000 MHz)
     // -------------------------------------------------------------------------
     mcs48_upi41 #(
-        .IS_UPI41(1'b0)
+        .IS_UPI41(0)
     ) kbd_mcu (
         .clk          (clk),
         .reset        (reset),

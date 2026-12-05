@@ -56,7 +56,7 @@ module mindset_sound (
     /* verilator lint_on UNUSEDSIGNAL */
 
     mcs48_upi41 #(
-        .IS_UPI41(1'b1)
+        .IS_UPI41(1)
     ) onboard_mcu (
         .clk          (clk),
         .reset        (reset),
@@ -113,7 +113,7 @@ module mindset_sound (
     /* verilator lint_on UNUSEDSIGNAL */
 
     mcs48_upi41 #(
-        .IS_UPI41(1'b1)
+        .IS_UPI41(1)
     ) stereo_mcu (
         .clk          (clk),
         .reset        (reset || !stereo_en),
