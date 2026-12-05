@@ -1,0 +1,393 @@
+//============================================================================
+//  1984 Mindset Personal Computer - Verilator C++ Simulation Harness
+//  Supports:
+//    --bios <file>             Load flat 32 KB BIOS ROM (0xF8000-0xFFFFF)
+//    --rom-lo <lo> --rom-hi <hi> Load MAME interleaved 16 KB lo/hi BIOS ROMs
+//    --cycles <N>              Run up to N clock cycles (default: 100000)
+//    --frames <N>              Stop after N completed video frames
+//    --stop-on-hlt             Stop as soon as CPU executes HLT
+//    --screenshot <out.png>    Write last captured 752x480 frame as PNG
+//    --trace <out.vcd>         Write VCD waveform trace
+//    --log-io                  Print I/O port writes/reads to stdout
+//============================================================================
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <png.h>
+#include "Vmindset_top.h"
+#include "verilated.h"
+#include "verilated_vcd_c.h"
+
+namespace {
+
+constexpr int FRAME_W = 752;
+constexpr int FRAME_H = 480;
+
+bool read_file(const std::string &path, std::vector<uint8_t> &out) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) {
+        std::cerr << "Error: cannot open file: " << path << "\n";
+        return false;
+    }
+    std::streamsize sz = f.tellg();
+    f.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(sz));
+    if (sz > 0 && !f.read(reinterpret_cast<char *>(out.data()), sz)) {
+        std::cerr << "Error: failed reading file: " << path << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t> &rgb) {
+    FILE *fp = std::fopen(path.c_str(), "wb");
+    if (!fp) {
+        std::cerr << "Error: cannot open PNG output: " << path << "\n";
+        return false;
+    }
+    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png_ptr) {
+        std::fclose(fp);
+        return false;
+    }
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_write_struct(&png_ptr, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png_ptr))) {
+        png_destroy_write_struct(&png_ptr, &info_ptr);
+        std::fclose(fp);
+        return false;
+    }
+    png_init_io(png_ptr, fp);
+    png_set_IHDR(png_ptr, info_ptr, w, h, 8, PNG_COLOR_TYPE_RGB,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png_ptr, info_ptr);
+
+    std::vector<png_bytep> rows(h);
+    for (int y = 0; y < h; ++y) {
+        rows[y] = const_cast<png_bytep>(&rgb[static_cast<size_t>(y) * w * 3]);
+    }
+    png_write_image(png_ptr, rows.data());
+    png_write_end(png_ptr, nullptr);
+    png_destroy_write_struct(&png_ptr, &info_ptr);
+    std::fclose(fp);
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+
+    std::string bios_path;
+    std::string rom_lo_path;
+    std::string rom_hi_path;
+    std::string sys_rom_path;
+    std::string snd_rom_path;
+    std::string kbd_rom_path;
+    std::string floppy_path[2];
+    std::string screenshot_path;
+    std::string trace_path;
+    uint64_t max_cycles = 100000;
+    int max_frames = 0;
+    bool stop_on_hlt = false;
+    bool log_io = false;
+    bool stereo_en = true;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--bios" && i + 1 < argc) {
+            bios_path = argv[++i];
+        } else if (arg == "--rom-lo" && i + 1 < argc) {
+            rom_lo_path = argv[++i];
+        } else if (arg == "--rom-hi" && i + 1 < argc) {
+            rom_hi_path = argv[++i];
+        } else if (arg == "--sys-rom" && i + 1 < argc) {
+            sys_rom_path = argv[++i];
+        } else if (arg == "--snd-rom" && i + 1 < argc) {
+            snd_rom_path = argv[++i];
+        } else if (arg == "--kbd-rom" && i + 1 < argc) {
+            kbd_rom_path = argv[++i];
+        } else if (arg == "--floppy-a" && i + 1 < argc) {
+            floppy_path[0] = argv[++i];
+        } else if (arg == "--floppy-b" && i + 1 < argc) {
+            floppy_path[1] = argv[++i];
+        } else if (arg == "--no-stereo") {
+            stereo_en = false;
+        } else if (arg == "--cycles" && i + 1 < argc) {
+            max_cycles = std::strtoull(argv[++i], nullptr, 0);
+        } else if (arg == "--frames" && i + 1 < argc) {
+            max_frames = std::atoi(argv[++i]);
+        } else if (arg == "--screenshot" && i + 1 < argc) {
+            screenshot_path = argv[++i];
+        } else if (arg == "--trace" && i + 1 < argc) {
+            trace_path = argv[++i];
+        } else if (arg == "--stop-on-hlt") {
+            stop_on_hlt = true;
+        } else if (arg == "--log-io") {
+            log_io = true;
+        } else if (arg == "--help" || arg == "-h") {
+            std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
+                      << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
+                      << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>] [--no-stereo]\n"
+                      << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
+                      << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io]\n";
+            return 0;
+        }
+    }
+
+    // Build BIOS, MCU ROM, and floppy images
+    std::vector<uint8_t> bios_data, sys_rom_data, snd_rom_data, kbd_rom_data;
+    std::vector<uint8_t> floppy_data[2];
+    if (!bios_path.empty()) {
+        if (!read_file(bios_path, bios_data)) return 1;
+    } else if (!rom_lo_path.empty() && !rom_hi_path.empty()) {
+        std::vector<uint8_t> lo, hi;
+        if (!read_file(rom_lo_path, lo) || !read_file(rom_hi_path, hi)) return 1;
+        size_t n = std::min(lo.size(), hi.size());
+        bios_data.resize(n * 2);
+        for (size_t i = 0; i < n; ++i) {
+            bios_data[2 * i]     = lo[i];
+            bios_data[2 * i + 1] = hi[i];
+        }
+    }
+    if (!sys_rom_path.empty() && !read_file(sys_rom_path, sys_rom_data)) return 1;
+    if (!snd_rom_path.empty() && !read_file(snd_rom_path, snd_rom_data)) return 1;
+    if (!kbd_rom_path.empty() && !read_file(kbd_rom_path, kbd_rom_data)) return 1;
+    for (int d = 0; d < 2; ++d) {
+        if (!floppy_path[d].empty() && !read_file(floppy_path[d], floppy_data[d])) return 1;
+    }
+
+    Vmindset_top top;
+    VerilatedVcdC *tfp = nullptr;
+    if (!trace_path.empty()) {
+        Verilated::traceEverOn(true);
+        tfp = new VerilatedVcdC;
+        top.trace(tfp, 99);
+        tfp->open(trace_path.c_str());
+    }
+
+    uint64_t sim_time = 0;
+    auto tick = [&]() {
+        top.clk_sys = 0;
+        top.eval();
+        if (tfp) tfp->dump(sim_time++);
+        top.clk_sys = 1;
+        top.eval();
+        if (tfp) tfp->dump(sim_time++);
+    };
+
+    // Assert reset
+    top.reset = 1;
+    top.ioctl_download = 0;
+    top.ioctl_index = 0;
+    top.ioctl_addr = 0;
+    top.ioctl_dout = 0;
+    top.ioctl_wr = 0;
+    top.ps2_key = 0;
+    top.ps2_mouse = 0;
+    top.joystick_0 = 0;
+    top.stereo_en = stereo_en ? 1 : 0;
+    top.rs232_en = 1;
+    top.uart_rxd = 1;
+    top.uart_cts = 0;
+    top.uart_dsr = 0;
+    top.img_mounted = 0;
+    top.img_readonly = 0;
+    top.img_size = 0;
+    top.sd_ack = 0;
+    top.sd_buff_addr = 0;
+    top.sd_buff_dout = 0;
+    top.sd_buff_wr = 0;
+    top.ext_int = 0;
+    top.ext_drq = 0;
+    top.tmrin = 0;
+    for (int i = 0; i < 8; ++i) tick();
+
+    auto load_rom = [&](uint8_t idx, const std::vector<uint8_t> &data) {
+        if (data.empty()) return;
+        top.ioctl_download = 1;
+        top.ioctl_index = idx;
+        for (size_t addr = 0; addr < data.size(); ++addr) {
+            top.ioctl_addr = static_cast<uint32_t>(addr);
+            top.ioctl_dout = data[addr];
+            top.ioctl_wr = 1;
+            tick();
+        }
+        top.ioctl_wr = 0;
+        top.ioctl_download = 0;
+        tick();
+    };
+
+    // Load ROMs via ioctl_download while in reset
+    load_rom(0, bios_data);
+    load_rom(1, sys_rom_data);
+    load_rom(2, snd_rom_data);
+    load_rom(3, kbd_rom_data);
+
+    // Release reset and mount any floppy images
+    top.reset = 0;
+    tick();
+    for (int d = 0; d < 2; ++d) {
+        if (!floppy_data[d].empty()) {
+            top.img_size = static_cast<uint64_t>(floppy_data[d].size());
+            top.img_readonly = 0;
+            top.img_mounted = (1U << d);
+            tick();
+            top.img_mounted = 0;
+            tick();
+        }
+    }
+
+    // Virtual SD sector state machine for floppy A & B
+    int sd_active_drv = -1;
+    bool sd_active_wr = false;
+    uint32_t sd_active_lba = 0;
+    int sd_byte_pos = 0;
+    int sd_wr_phase = 0;
+
+    std::vector<uint8_t> fb(FRAME_W * FRAME_H * 3, 0);
+    std::vector<uint8_t> completed_fb(FRAME_W * FRAME_H * 3, 0);
+    bool have_frame = false;
+
+    int px = 0;
+    int py = 0;
+    bool prev_de = false;
+    bool prev_vs = false;
+    int frames_done = 0;
+
+    // If --frames was given without an explicit huge --cycles, ensure enough cycles
+    if (max_frames > 0 && max_cycles < static_cast<uint64_t>(max_frames + 1) * 910ULL * 525ULL) {
+        max_cycles = static_cast<uint64_t>(max_frames + 1) * 910ULL * 525ULL;
+    }
+
+    uint64_t cycles = 0;
+    for (; cycles < max_cycles; ++cycles) {
+        // Service virtual floppy SD requests (512-byte sectors)
+        top.sd_buff_wr = 0;
+        if (sd_active_drv < 0) {
+            top.sd_ack = 0;
+            for (int d = 0; d < 2; ++d) {
+                if ((top.sd_rd & (1U << d)) || (top.sd_wr & (1U << d))) {
+                    sd_active_drv = d;
+                    sd_active_wr  = (top.sd_wr & (1U << d)) != 0;
+                    sd_active_lba = (d == 0) ? top.sd_lba0 : top.sd_lba1;
+                    sd_byte_pos   = 0;
+                    sd_wr_phase   = 0;
+                    top.sd_ack    = (1U << d);
+                    top.sd_buff_addr = 0;
+                    break;
+                }
+            }
+        } else {
+            size_t base = static_cast<size_t>(sd_active_lba) * 512ULL;
+            auto &img = floppy_data[sd_active_drv];
+            if (!sd_active_wr) {
+                if (sd_byte_pos < 512) {
+                    top.sd_buff_addr = static_cast<uint16_t>(sd_byte_pos);
+                    top.sd_buff_dout = (base + sd_byte_pos < img.size()) ? img[base + sd_byte_pos] : 0;
+                    top.sd_buff_wr   = 1;
+                    sd_byte_pos++;
+                } else {
+                    top.sd_ack = 0;
+                    sd_active_drv = -1;
+                }
+            } else {
+                if (sd_byte_pos < 512) {
+                    if (sd_wr_phase == 0) {
+                        top.sd_buff_addr = static_cast<uint16_t>(sd_byte_pos);
+                        sd_wr_phase = 1;
+                    } else {
+                        uint8_t val = (sd_active_drv == 0) ? top.sd_buff_din0 : top.sd_buff_din1;
+                        if (base + sd_byte_pos < img.size()) img[base + sd_byte_pos] = val;
+                        sd_byte_pos++;
+                        sd_wr_phase = 0;
+                    }
+                } else {
+                    top.sd_ack = 0;
+                    sd_active_drv = -1;
+                }
+            }
+        }
+
+        tick();
+
+        if (log_io) {
+            if (top.dbg_io_wr) {
+                std::printf("[cyc %llu] IO WR [%04X] = %04X\n",
+                            static_cast<unsigned long long>(cycles),
+                            top.dbg_last_io_addr, top.dbg_last_io_data);
+            } else if (top.dbg_io_rd) {
+                std::printf("[cyc %llu] IO RD [%04X]\n",
+                            static_cast<unsigned long long>(cycles),
+                            top.dbg_last_io_addr);
+            }
+        }
+
+        // Capture progressive RGB frame
+        if (top.ce_pix) {
+            bool de = top.vga_de != 0;
+            bool vs = top.vga_vs != 0;
+            if (vs && !prev_vs) {
+                if (py >= FRAME_H) {
+                    completed_fb = fb;
+                    have_frame = true;
+                    frames_done++;
+                }
+                px = 0;
+                py = 0;
+            }
+            if (de) {
+                if (px < FRAME_W && py < FRAME_H) {
+                    size_t idx = (static_cast<size_t>(py) * FRAME_W + px) * 3;
+                    fb[idx + 0] = top.vga_r;
+                    fb[idx + 1] = top.vga_g;
+                    fb[idx + 2] = top.vga_b;
+                }
+                px++;
+            } else if (prev_de) {
+                px = 0;
+                py++;
+            }
+            prev_de = de;
+            prev_vs = vs;
+        }
+
+        if (stop_on_hlt && top.dbg_cpu_halted) {
+            std::printf("CPU halted at cycle %llu\n", static_cast<unsigned long long>(cycles));
+            break;
+        }
+        if (max_frames > 0 && frames_done >= max_frames) {
+            break;
+        }
+    }
+
+    if (!screenshot_path.empty()) {
+        const auto &out_fb = have_frame ? completed_fb : fb;
+        if (!write_png(screenshot_path, FRAME_W, FRAME_H, out_fb)) {
+            if (tfp) { tfp->close(); delete tfp; }
+            return 1;
+        }
+        std::printf("Saved screenshot: %s (%dx%d, frames=%d)\n",
+                    screenshot_path.c_str(), FRAME_W, FRAME_H, frames_done);
+    }
+
+    if (tfp) {
+        tfp->close();
+        delete tfp;
+    }
+
+    std::printf("Simulation finished: %llu cycles, %d frames, halted=%d\n",
+                static_cast<unsigned long long>(cycles), frames_done, (int)top.dbg_cpu_halted);
+    return 0;
+}

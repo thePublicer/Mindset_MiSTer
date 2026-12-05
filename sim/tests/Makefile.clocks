@@ -1,0 +1,12 @@
+SIM := verilator
+TOPLEVEL_LANG := verilog
+ROOT_DIR := $(abspath ..)
+VERILOG_SOURCES := $(ROOT_DIR)/rtl/mindset_clocks.sv
+TOPLEVEL := mindset_clocks
+MODULE := test_clocks
+EXTRA_ARGS := -Wall
+SIM_BUILD := $(CURDIR)/tests/sim_build_clocks
+COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_clocks.xml
+export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

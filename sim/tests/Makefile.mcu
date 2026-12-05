@@ -1,0 +1,12 @@
+SIM := verilator
+TOPLEVEL_LANG := verilog
+ROOT_DIR := $(abspath ..)
+VERILOG_SOURCES := $(ROOT_DIR)/rtl/mcs48_upi41.sv
+TOPLEVEL := mcs48_upi41
+MODULE := test_mcu
+EXTRA_ARGS := -Wall -Wno-GENUNNAMED -GIS_UPI41=1\'b1
+SIM_BUILD := $(CURDIR)/tests/sim_build_mcu
+COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_mcu.xml
+export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

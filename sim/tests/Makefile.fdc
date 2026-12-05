@@ -1,0 +1,12 @@
+SIM := verilator
+TOPLEVEL_LANG := verilog
+ROOT_DIR := $(abspath ..)
+VERILOG_SOURCES := $(ROOT_DIR)/rtl/i8272_fdc.sv
+TOPLEVEL := i8272_fdc
+MODULE := test_fdc
+EXTRA_ARGS := -Wall -Wno-GENUNNAMED
+SIM_BUILD := $(CURDIR)/tests/sim_build_fdc
+COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_fdc.xml
+export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

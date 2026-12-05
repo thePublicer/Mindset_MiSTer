@@ -1,0 +1,757 @@
+import struct
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import RisingEdge
+
+
+async def load_rom_and_boot(
+    dut,
+    rom: bytes,
+    ranges,
+    sys_rom: bytes | None = None,
+    snd_rom: bytes | None = None,
+    kbd_rom: bytes | None = None,
+):
+    dut.reset.value = 1
+    dut.ioctl_download.value = 0
+    dut.ioctl_index.value = 0
+    dut.ioctl_addr.value = 0
+    dut.ioctl_dout.value = 0
+    dut.ioctl_wr.value = 0
+    dut.ps2_key.value = 0
+    dut.ps2_mouse.value = 0
+    dut.joystick_0.value = 0
+    dut.stereo_en.value = 1
+    dut.rs232_en.value = 1
+    dut.uart_rxd.value = 1
+    dut.uart_cts.value = 0
+    dut.uart_dsr.value = 0
+    dut.img_mounted.value = 0
+    dut.img_readonly.value = 0
+    dut.img_size.value = 0
+    dut.sd_ack.value = 0
+    dut.sd_buff_addr.value = 0
+    dut.sd_buff_dout.value = 0
+    dut.sd_buff_wr.value = 0
+    dut.ext_int.value = 0
+    dut.ext_drq.value = 0
+    dut.tmrin.value = 0
+    for _ in range(4):
+        await RisingEdge(dut.clk_sys)
+
+    # Index 0: BIOS (0x0000..0x7FFF) + optional System MCU ROM at concatenated offset 0x8000
+    dut.ioctl_download.value = 1
+    dut.ioctl_index.value = 0
+    for r in ranges:
+        for addr in r:
+            dut.ioctl_addr.value = addr
+            dut.ioctl_dout.value = rom[addr]
+            dut.ioctl_wr.value = 1
+            await RisingEdge(dut.clk_sys)
+    if sys_rom is not None:
+        for i, b in enumerate(sys_rom):
+            dut.ioctl_addr.value = 0x8000 + i
+            dut.ioctl_dout.value = b
+            dut.ioctl_wr.value = 1
+            await RisingEdge(dut.clk_sys)
+    dut.ioctl_wr.value = 0
+    dut.ioctl_download.value = 0
+    await RisingEdge(dut.clk_sys)
+
+    # Separate indices for Sound (index 2) and Keyboard (index 3) MCU ROMs
+    for idx, blob in ((2, snd_rom), (3, kbd_rom)):
+        if blob is not None:
+            dut.ioctl_download.value = 1
+            dut.ioctl_index.value = idx
+            for i, b in enumerate(blob):
+                dut.ioctl_addr.value = i
+                dut.ioctl_dout.value = b
+                dut.ioctl_wr.value = 1
+                await RisingEdge(dut.clk_sys)
+            dut.ioctl_wr.value = 0
+            dut.ioctl_download.value = 0
+            await RisingEdge(dut.clk_sys)
+
+    dut.reset.value = 0
+
+
+def build_smoke_rom() -> bytes:
+    """Build a 32 KB BIOS ROM exercising 80186 ISA, SETALC, RAM, VRAM, and I/O."""
+    rom = bytearray(b"\x90" * 0x8000)
+
+    code = bytearray([
+        0x31, 0xC0,             # xor ax, ax
+        0x8E, 0xD0,             # mov ss, ax
+        0x8E, 0xD8,             # mov ds, ax
+        0xBC, 0x00, 0x10,       # mov sp, 0x1000
+
+        # 1) 80186 PUSH imm16 + POP AX -> AX = 0x1234
+        0x68, 0x34, 0x12,       # push 0x1234
+        0x58,                   # pop ax
+
+        # 2) 80186 SHL AX, 4 -> AX = 0x2340
+        0xC1, 0xE0, 0x04,       # shl ax, 4
+        0xBA, 0x00, 0x90,       # mov dx, 0x9000
+        0xEF,                   # out dx, ax
+
+        # 3) 80186 IMUL BX, AX, 3 -> BX = 0x69C0
+        0x6B, 0xD8, 0x03,       # imul bx, ax, 3
+        0x89, 0xD8,             # mov ax, bx
+        0xBA, 0x02, 0x90,       # mov dx, 0x9002
+        0xEF,                   # out dx, ax
+
+        # 4) 80186 PUSHA / POPA
+        0x60,                   # pusha
+        0xB8, 0xAD, 0xDE,       # mov ax, 0xDEAD
+        0x61,                   # popa
+        0xBA, 0x04, 0x90,       # mov dx, 0x9004
+        0xEF,                   # out dx, ax
+
+        # 5) Undocumented SETALC (0xD6)
+        0xB8, 0x55, 0xAA,       # mov ax, 0xAA55
+        0xF9,                   # stc
+        0xD6,                   # setalc -> 0xAAFF
+        0xBA, 0x06, 0x90,       # mov dx, 0x9006
+        0xEF,                   # out dx, ax
+
+        0xF8,                   # clc
+        0xD6,                   # setalc -> 0xAA00
+        0xBA, 0x08, 0x90,       # mov dx, 0x9008
+        0xEF,                   # out dx, ax
+
+        # 6) System RAM write + readback at 0000:0200
+        0xB8, 0xBE, 0xBA,       # mov ax, 0xBABE
+        0xA3, 0x00, 0x02,       # mov [0x0200], ax
+        0x31, 0xC0,             # xor ax, ax
+        0xA1, 0x00, 0x02,       # mov ax, [0x0200]
+        0xBA, 0x0A, 0x90,       # mov dx, 0x900A
+        0xEF,                   # out dx, ax
+
+        # 7) VRAM write + readback at B800:0000
+        0xB8, 0x00, 0xB8,       # mov ax, 0xB800
+        0x8E, 0xC0,             # mov es, ax
+        0xB8, 0xCE, 0xFA,       # mov ax, 0xFACE
+        0x26, 0xA3, 0x00, 0x00, # mov es:[0x0000], ax
+        0x31, 0xC0,             # xor ax, ax
+        0x26, 0xA1, 0x00, 0x00, # mov ax, es:[0x0000]
+        0xBA, 0x0C, 0x90,       # mov dx, 0x900C
+        0xEF,                   # out dx, ax
+
+        0xF4,                   # hlt
+    ])
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+def build_pcb_integration_rom() -> bytes:
+    """Build a 32 KB ROM where s80x86 installs real IVT handlers and exercises
+    the integrated 80186 PCB: Timer 0 IRQ (0x08), DMA0 Mem->Mem copy + IRQ (0x0A),
+    external INT0 IRQ (0x0C), and PCB relocation from 0xFF00 -> 0xFE00.
+    """
+    rom = bytearray(b"\x90" * 0x8000)
+
+    def out_imm(buf: bytearray, port: int, val: int):
+        buf += bytes([0xBA]) + struct.pack("<H", port)
+        buf += bytes([0xB8]) + struct.pack("<H", val)
+        buf += bytes([0xEF])  # out dx, ax
+
+    def set_ivt(buf: bytearray, vec: int, offset: int, seg: int = 0xF800):
+        addr = vec * 4
+        buf += bytes([0xC7, 0x06]) + struct.pack("<HH", addr, offset)
+        buf += bytes([0xC7, 0x06]) + struct.pack("<HH", addr + 2, seg)
+
+    # Place ISRs at fixed offsets inside F800 segment
+    ISR_TMR0 = 0x0200
+    ISR_DMA0 = 0x0240
+    ISR_INT0 = 0x0280
+
+    # --- Main program at F800:0000 ---
+    code = bytearray([
+        0xFA,                   # cli
+        0x31, 0xC0,             # xor ax, ax
+        0x8E, 0xD0,             # mov ss, ax
+        0x8E, 0xD8,             # mov ds, ax
+        0xBC, 0x00, 0x10,       # mov sp, 0x1000
+    ])
+
+    # Clear shared completion flags in RAM [0x0300]=tmr, [0x0302]=dma, [0x0304]=ext0
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0302, 0)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0304, 0)
+
+    # Install IVT entries for Timer0 (0x08), DMA0 (0x0A), INT0 (0x0C)
+    set_ivt(code, 0x08, ISR_TMR0)
+    set_ivt(code, 0x0A, ISR_DMA0)
+    set_ivt(code, 0x0C, ISR_INT0)
+
+    # Unmask Timer (pri 1), DMA0 (pri 2), INT0 (pri 3)
+    out_imm(code, 0xFF32, 0x0001)  # TCUCON
+    out_imm(code, 0xFF34, 0x0002)  # DMA0CON
+    out_imm(code, 0xFF38, 0x0003)  # I0CON
+
+    # Configure Timer 0: CMPA=4, EN+INH+INT one-shot (0xE000)
+    out_imm(code, 0xFF52, 0x0004)
+    out_imm(code, 0xFF56, 0xE000)
+
+    # Seed RAM source buffer at 0x0400..0x0407 with 4 words
+    for i, w in enumerate([0x1122, 0x3344, 0x5566, 0x7788]):
+        code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0400 + 2 * i, w)
+
+    # Configure DMA0: 4 words from 0x0400 -> 0x0500, unsync, TC_STOP+INT_ZERO+CHG+ST_STOP+WORD (0xB707)
+    out_imm(code, 0xFFC0, 0x0400)
+    out_imm(code, 0xFFC2, 0x0000)
+    out_imm(code, 0xFFC4, 0x0500)
+    out_imm(code, 0xFFC6, 0x0000)
+    out_imm(code, 0xFFC8, 0x0004)
+    out_imm(code, 0xFFCA, 0xB707)
+
+    # Enable interrupts and signal ready for external INT0 on port 0x9000
+    code += bytes([0xFB])  # sti
+    out_imm(code, 0x9000, 0x0001)
+
+    # Spin until all three ISRs set [0x0300], [0x0302], [0x0304]
+    wait_loop = len(code)
+    code += bytes([0xA1]) + struct.pack("<H", 0x0300)        # mov ax, [0x0300]
+    code += bytes([0x23, 0x06]) + struct.pack("<H", 0x0302)  # and ax, [0x0302]
+    code += bytes([0x23, 0x06]) + struct.pack("<H", 0x0304)  # and ax, [0x0304]
+    code += bytes([0x85, 0xC0])                              # test ax, ax
+    rel = (wait_loop - (len(code) + 2)) & 0xFF
+    code += bytes([0x74, rel])                               # jz wait_loop
+
+    # Relocate PCB from 0xFF00 -> 0xFE00 and read back RELREG at 0xFEFE
+    out_imm(code, 0xFFFE, 0x20FE)
+    code += bytes([0xBA]) + struct.pack("<H", 0xFEFE)        # mov dx, 0xFEFE
+    code += bytes([0xED])                                    # in ax, dx
+    code += bytes([0xBA]) + struct.pack("<H", 0x9018)        # mov dx, 0x9018
+    code += bytes([0xEF])                                    # out dx, ax (expect 0x20FE)
+    code += bytes([0xF4])                                    # hlt
+
+    rom[0:len(code)] = code
+
+    # --- ISR Timer 0 (INT 0x08) ---
+    isr0 = bytearray([0x50, 0x52])  # push ax; push dx
+    out_imm(isr0, 0x9010, 0x1111)
+    isr0 += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 1)
+    out_imm(isr0, 0xFF22, 0x8000)   # non-specific EOI
+    isr0 += bytes([0x5A, 0x58, 0xCF])  # pop dx; pop ax; iret
+    rom[ISR_TMR0:ISR_TMR0 + len(isr0)] = isr0
+
+    # --- ISR DMA 0 (INT 0x0A) ---
+    isr_dma = bytearray([0x50, 0x52])  # push ax; push dx
+    isr_dma += bytes([0xA1]) + struct.pack("<H", 0x0506)       # mov ax, [0x0506] (last copied word)
+    isr_dma += bytes([0xBA]) + struct.pack("<H", 0x9012)       # mov dx, 0x9012
+    isr_dma += bytes([0xEF])                                   # out dx, ax (expect 0x7788)
+    isr_dma += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0302, 1)
+    out_imm(isr_dma, 0xFF22, 0x000A)   # specific EOI for DMA0
+    isr_dma += bytes([0x5A, 0x58, 0xCF])
+    rom[ISR_DMA0:ISR_DMA0 + len(isr_dma)] = isr_dma
+
+    # --- ISR External INT0 (INT 0x0C) ---
+    isr_ext = bytearray([0x50, 0x52])  # push ax; push dx
+    out_imm(isr_ext, 0x9014, 0xC00C)
+    isr_ext += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0304, 1)
+    out_imm(isr_ext, 0xFF22, 0x000C)   # specific EOI for INT0
+    isr_ext += bytes([0x5A, 0x58, 0xCF])
+    rom[ISR_INT0:ISR_INT0 + len(isr_ext)] = isr_ext
+
+    # Reset vector: JMP FAR F800:0000
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_s80x86_80186_isa_and_memory_map(dut):
+    """Boot s80x86 inside mindset_top via ioctl BIOS load and verify 80186 ISA + memory map."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+
+    rom = build_smoke_rom()
+    await load_rom_and_boot(dut, rom, [range(0, 128), range(0x7FF0, 0x8000)])
+
+    io_writes = {}
+    halted = False
+    for _ in range(4000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"CPU did not reach HLT; io_writes={io_writes}"
+    expected = {
+        0x9000: 0x2340,
+        0x9002: 0x69C0,
+        0x9004: 0x69C0,
+        0x9006: 0xAAFF,
+        0x9008: 0xAA00,
+        0x900A: 0xBABE,
+        0x900C: 0xFACE,
+    }
+    for port, exp in expected.items():
+        got = io_writes.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+
+@cocotb.test()
+async def test_s80x86_with_pcb_irq_timer_dma_reloc(dut):
+    """End-to-end CPU + 80186 PCB integration: real IVT, Timer0 IRQ, DMA0 copy+IRQ, INT0, RELREG."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+
+    rom = build_pcb_integration_rom()
+    await load_rom_and_boot(dut, rom, [range(0, 0x300), range(0x7FF0, 0x8000)])
+
+    io_writes = {}
+    halted = False
+    ext0_pulsed = False
+
+    for _ in range(8000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            port = int(dut.dbg_last_io_addr.value)
+            val = int(dut.dbg_last_io_data.value)
+            io_writes[port] = val
+            # Once CPU reports STI ready on 0x9000, pulse external INT0
+            if port == 0x9000 and not ext0_pulsed:
+                dut.ext_int.value = 0b0001
+                ext0_pulsed = True
+        elif ext0_pulsed:
+            dut.ext_int.value = 0b0000
+
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"CPU did not complete PCB integration test; io_writes={io_writes}"
+    expected = {
+        0x9010: 0x1111,  # Timer 0 ISR (INT 0x08) executed
+        0x9012: 0x7788,  # DMA0 copied 4 words 0x0400->0x0500 and fired INT 0x0A
+        0x9014: 0xC00C,  # External INT0 ISR (INT 0x0C) executed
+        0x9018: 0x20FE,  # PCB relocated from 0xFF00 -> 0xFE00 and read back
+    }
+    for port, exp in expected.items():
+        got = io_writes.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+
+def build_mcu_integration_roms():
+    """Build BIOS + System i8042 + Sound i8042 + Keyboard i8749 test ROMs."""
+    # 1. Keyboard i8749 ROM: scan K06 'A', pull kbd_tx (P2[6]) LOW when pressed
+    kbd_rom = bytes([
+        0x23, 0xBF,         # 00: MOV A, #0xBF (select K06)
+        0x39,               # 02: OUTL P1, A
+        0x08,               # 03: INS A, BUS
+        0xD3, 0xFB,         # 04: XRL A, #0xFB ('A' = bit 2 low)
+        0xC6, 0x0D,         # 06: JZ 0x0D
+        0x23, 0xFF,         # 08: MOV A, #0xFF (kbd_tx = 1)
+        0x3A,               # 0A: OUTL P2, A
+        0x04, 0x00,         # 0B: JMP 0x00
+        0x23, 0xBF,         # 0D: MOV A, #0xBF (kbd_tx = 0)
+        0x3A,               # 0F: OUTL P2, A
+        0x04, 0x00,         # 10: JMP 0x00
+    ])
+
+    # 2. System i8042 ROM: handles cmds 0x01 (ID mode + LEDs), 0x02 (active mode + T0), 0x03 (INT3)
+    sys_rom = bytes([
+        0xD6, 0x00,         # 00: JNIBF 0x00
+        0x22,               # 02: IN A, DBB
+        0xA8,               # 03: MOV R0, A
+        0xD3, 0x01,         # 04: XRL A, #0x01
+        0x96, 0x10,         # 06: JNZ 0x10
+        0x23, 0xBA,         # 08: MOV A, #0xBA (yellow=1, green=0, red=1, id_mode=1, int3=0)
+        0x3A,               # 0A: OUTL P2, A
+        0x23, 0x11,         # 0B: MOV A, #0x11
+        0x02,               # 0D: OUT DBB, A
+        0x04, 0x00,         # 0E: JMP 0x00
+        0xF8,               # 10: MOV A, R0
+        0xD3, 0x02,         # 11: XRL A, #0x02
+        0x96, 0x23,         # 13: JNZ 0x23
+        0x23, 0xFA,         # 15: MOV A, #0xFA (id_mode=0)
+        0x3A,               # 17: OUTL P2, A
+        0x26, 0x1E,         # 18: JNT0 0x1E (kbd_tx == 0 -> key detected)
+        0x23, 0x00,         # 1A: MOV A, #0x00
+        0x04, 0x20,         # 1C: JMP 0x20
+        0x23, 0xA1,         # 1E: MOV A, #0xA1
+        0x02,               # 20: OUT DBB, A
+        0x04, 0x00,         # 21: JMP 0x00
+        0x23, 0x7A,         # 23: MOV A, #0x7A (P2[7]=0 -> INT3=1)
+        0x3A,               # 25: OUTL P2, A
+        0x23, 0x33,         # 26: MOV A, #0x33
+        0x02,               # 28: OUT DBB, A
+        0x04, 0x00,         # 29: JMP 0x00
+    ])
+
+    # 3. Sound i8042 ROM (shared by on-board 0x82A0 and Slot 0 stereo 0x8080)
+    snd_rom = bytes([
+        0xD6, 0x00,         # 00: JNIBF 0x00
+        0x22,               # 02: IN A, DBB
+        0x76, 0x08,         # 03: JF1 0x08 (a0=1 -> volume P2)
+        0x39,               # 05: OUTL P1, A (a0=0 -> wave P1)
+        0x04, 0x09,         # 06: JMP 0x09
+        0x3A,               # 08: OUTL P2, A
+        0x02,               # 09: OUT DBB, A (echo)
+        0x04, 0x00,         # 0A: JMP 0x00
+    ])
+
+    # 4. Main 80186 BIOS ROM
+    rom = bytearray(b"\x90" * 0x8000)
+
+    def out16(buf: bytearray, port: int, val: int):
+        buf += bytes([0xBA]) + struct.pack("<H", port)
+        buf += bytes([0xB8]) + struct.pack("<H", val)
+        buf += bytes([0xEF])  # out dx, ax
+
+    def mcu_xfer(buf: bytearray, base: int, a0_off: int, val: int):
+        # Write byte val to base+a0_off, poll base+2 bit 0 (OBF), read byte from base+0 -> AL (AH=0)
+        buf += bytes([0xBA]) + struct.pack("<H", base + a0_off)
+        buf += bytes([0xB0, val & 0xFF])        # mov al, val
+        buf += bytes([0xEE])                    # out dx, al
+        buf += bytes([0xBA]) + struct.pack("<H", base + 2)
+        poll = len(buf)
+        buf += bytes([0xEC])                    # in al, dx
+        buf += bytes([0xA8, 0x01])              # test al, 1
+        rel = (poll - (len(buf) + 2)) & 0xFF
+        buf += bytes([0x74, rel])               # jz poll
+        buf += bytes([0xBA]) + struct.pack("<H", base)
+        buf += bytes([0x31, 0xC0])              # xor ax, ax
+        buf += bytes([0xEC])                    # in al, dx
+
+    ISR_INT3 = 0x0200
+
+    code = bytearray([
+        0xFA,                                   # cli
+        0x31, 0xC0,                             # xor ax, ax
+        0x8E, 0xD0,                             # mov ss, ax
+        0x8E, 0xD8,                             # mov ds, ax
+        0xBC, 0x00, 0x10,                       # mov sp, 0x1000
+    ])
+    # Clear [0x0300] flag and install IVT vector 0x0F (INT3)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0F * 4, ISR_INT3)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0F * 4 + 2, 0xF800)
+    out16(code, 0xFF3E, 0x0002)                 # I3CON: unmask INT3, pri 2
+    code += bytes([0xFB])                       # sti
+
+    # Step 1: Send CMD 0x01 to System i8042 (LEDs + module_id_mode=1) -> reply 0x11
+    mcu_xfer(code, 0x8280, 2, 0x01)
+    code += bytes([0xBA]) + struct.pack("<H", 0x9020)
+    code += bytes([0xEF])
+
+    # Step 2: Read Slot 0 ID at 0x8080 -> expect 0x0013
+    code += bytes([0xBA]) + struct.pack("<H", 0x8080)
+    code += bytes([0x31, 0xC0, 0xEC])           # xor ax, ax; in al, dx
+    code += bytes([0xBA]) + struct.pack("<H", 0x9022)
+    code += bytes([0xEF])
+
+    # Step 3: Send CMD 0x02 to System i8042 (module_id_mode=0 + sample T0=kbd_tx) -> reply 0xA1
+    mcu_xfer(code, 0x8280, 2, 0x02)
+    code += bytes([0xBA]) + struct.pack("<H", 0x9024)
+    code += bytes([0xEF])
+
+    # Step 4: Program On-board Sound (0x82A0) and Slot 0 Stereo Sound (0x8080)
+    mcu_xfer(code, 0x82A0, 0, 0xC0)             # Left wave = +64
+    mcu_xfer(code, 0x82A0, 2, 0x40)             # Left vol  =  64 -> +4096
+    mcu_xfer(code, 0x8080, 0, 0x40)             # Right wave = -64
+    mcu_xfer(code, 0x8080, 2, 0x80)             # Right vol  = 128 -> -8192
+    code += bytes([0xBA]) + struct.pack("<H", 0x9026)
+    code += bytes([0xEF])                       # report stereo echo (0x80)
+
+    # Step 5: Send CMD 0x03 to System i8042 -> asserts INT3 (P2[7]=0)
+    mcu_xfer(code, 0x8280, 2, 0x03)
+
+    # Wait until INT3 ISR sets [0x0300]
+    wait_int3 = len(code)
+    code += bytes([0xA1]) + struct.pack("<H", 0x0300)
+    code += bytes([0x85, 0xC0])
+    rel = (wait_int3 - (len(code) + 2)) & 0xFF
+    code += bytes([0x74, rel])
+    code += bytes([0xF4])                       # hlt
+
+    rom[0:len(code)] = code
+
+    # ISR INT3 (vector 0x0F)
+    isr3 = bytearray([0x50, 0x52])              # push ax; push dx
+    out16(isr3, 0x9028, 0x3333)
+    isr3 += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 1)
+    out16(isr3, 0xFF22, 0x000F)                 # specific EOI for INT3
+    isr3 += bytes([0x5A, 0x58, 0xCF])           # pop dx; pop ax; iret
+    rom[ISR_INT3:ISR_INT3 + len(isr3)] = isr3
+
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom), sys_rom, snd_rom, kbd_rom
+
+
+@cocotb.test()
+async def test_s80x86_with_phase5_mcus(dut):
+    """End-to-end 80186 + System/Sound/Stereo/Keyboard MCUs + multi-ROM ioctl + INT3 + DACs."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+
+    bios_rom, sys_rom, snd_rom, kbd_rom = build_mcu_integration_roms()
+    await load_rom_and_boot(
+        dut,
+        bios_rom,
+        [range(0, 0x260), range(0x7FF0, 0x8000)],
+        sys_rom=sys_rom,
+        snd_rom=snd_rom,
+        kbd_rom=kbd_rom,
+    )
+
+    # Press PS/2 'A' (scancode 0x1C, pressed=1, toggle=1) right after boot
+    await RisingEdge(dut.clk_sys)
+    dut.ps2_key.value = (1 << 10) | (1 << 9) | 0x1C
+
+    io_writes = {}
+    halted = False
+    for _ in range(30000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"CPU did not complete Phase 5 MCU integration test; io_writes={io_writes}"
+    expected = {
+        0x9020: 0x0011,  # System i8042 CMD 0x01 reply
+        0x9022: 0x0013,  # Slot 0 Stereo Sound Module ID while sys_p2[6]==0
+        0x9024: 0x00A1,  # Keyboard i8749 'A' -> kbd_tx=0 -> System i8042 T0=0
+        0x9026: 0x0080,  # Slot 0 Stereo Sound i8042 active echo after sys_p2[6]==1
+        0x9028: 0x3333,  # INT3 ISR (vector 0x0F) fired from System i8042 P2[7]=0
+    }
+    for port, exp in expected.items():
+        got = io_writes.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+    # Verify front-panel LEDs from System i8042 P2[2:0] = 3'b010 (active-low -> Y=1, G=0, R=1)
+    assert int(dut.led_yellow.value) == 1
+    assert int(dut.led_green.value) == 0
+    assert int(dut.led_red.value) == 1
+
+    # Verify stereo 16-bit signed PCM audio outputs
+    al = int(dut.audio_l.value)
+    ar = int(dut.audio_r.value)
+    al_s = al - 0x10000 if al & 0x8000 else al
+    ar_s = ar - 0x10000 if ar & 0x8000 else ar
+    assert al_s == 4096, f"Expected audio_l=+4096, got {al_s}"
+    assert ar_s == -8192, f"Expected audio_r=-8192, got {ar_s}"
+
+
+def build_phase6_iotrap_fdc_rom() -> bytes:
+    """Build 80186 BIOS ROM testing IBM PC I/O Trap (DMA1+INT0) and Floppy Boot Sector DMA1 load."""
+    rom = bytearray(b"\x90" * 0x8000)
+
+    def out16(buf: bytearray, port: int, val: int):
+        buf += bytes([0xBA]) + struct.pack("<H", port)
+        buf += bytes([0xB8]) + struct.pack("<H", val)
+        buf += bytes([0xEF])  # out dx, ax
+
+    def out8(buf: bytearray, port: int, val: int):
+        buf += bytes([0xBA]) + struct.pack("<H", port)
+        buf += bytes([0xB0, val & 0xFF])
+        buf += bytes([0xEE])  # out dx, al
+
+    def fdc_write(buf: bytearray, val: int):
+        # Poll MSR (0x8060) until (AL & 0xC0) == 0x80, then write val to 0x8062
+        buf += bytes([0xBA]) + struct.pack("<H", 0x8060)
+        poll = len(buf)
+        buf += bytes([0xEC, 0x24, 0xC0, 0x3C, 0x80])  # in al,dx; and al,0xC0; cmp al,0x80
+        rel = (poll - (len(buf) + 2)) & 0xFF
+        buf += bytes([0x75, rel])                      # jne poll
+        out8(buf, 0x8062, val)
+
+    def fdc_read(buf: bytearray):
+        # Poll MSR (0x8060) until (AL & 0xC0) == 0xC0, then read 0x8062 -> AL
+        buf += bytes([0xBA]) + struct.pack("<H", 0x8060)
+        poll = len(buf)
+        buf += bytes([0xEC, 0x24, 0xC0, 0x3C, 0xC0])  # in al,dx; and al,0xC0; cmp al,0xC0
+        rel = (poll - (len(buf) + 2)) & 0xFF
+        buf += bytes([0x75, rel])                      # jne poll
+        buf += bytes([0xBA]) + struct.pack("<H", 0x8062)
+        buf += bytes([0xEC])                           # in al, dx
+
+    def wait_int0(buf: bytearray):
+        loop = len(buf)
+        buf += bytes([0xA1]) + struct.pack("<H", 0x0300)
+        buf += bytes([0x85, 0xC0])
+        rel = (loop - (len(buf) + 2)) & 0xFF
+        buf += bytes([0x74, rel])
+
+    ISR_INT0 = 0x0280
+
+    code = bytearray([
+        0xFA,                                   # cli
+        0x31, 0xC0,                             # xor ax, ax
+        0x8E, 0xD0,                             # mov ss, ax
+        0x8E, 0xD8,                             # mov ds, ax
+        0xBC, 0x00, 0x10,                       # mov sp, 0x1000
+    ])
+
+    # Clear [0x0300] INT0 counter & install IVT vector 0x0C (INT0)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0C * 4, ISR_INT0)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0C * 4 + 2, 0xF800)
+    out16(code, 0xFF38, 0x0001)                 # I0CON: unmask INT0, pri 1
+    code += bytes([0xFB])                       # sti
+
+    # ---- Part 1: IBM PC I/O Trap (OUT 0x03D8, 0x1234 -> DMA1 0x8040 -> RAM 0x0600 -> INT0) ----
+    out16(code, 0xFFD0, 0x8040)                 # D1SRCL = 0x8040 (IO)
+    out16(code, 0xFFD2, 0x0000)                 # D1SRCH = 0
+    out16(code, 0xFFD4, 0x0600)                 # D1DSTL = 0x0600 (RAM)
+    out16(code, 0xFFD6, 0x0000)                 # D1DSTH = 0
+    out16(code, 0xFFD8, 0x0002)                 # D1TC   = 2 words
+    out16(code, 0xFFDA, 0xA247)                 # D1CON  = Mem dst inc, IO src fix, TC, DRQ1, START, WORD
+
+    # Trigger IBM PC I/O trap write at 0x03D8
+    out16(code, 0x03D8, 0x1234)
+    wait_int0(code)
+
+    # Report captured trap words [0x0600] (addr) and [0x0602] (data) on 0x9030 & 0x9032
+    code += bytes([0xA1]) + struct.pack("<H", 0x0600)
+    code += bytes([0xBA]) + struct.pack("<H", 0x9030)
+    code += bytes([0xEF])
+    code += bytes([0xA1]) + struct.pack("<H", 0x0602)
+    code += bytes([0xBA]) + struct.pack("<H", 0x9032)
+    code += bytes([0xEF])
+
+    # ---- Part 2: Intel i8272A Floppy Boot Sector DMA1 Load -> 0x7C00 ----
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
+    out8(code, 0x8050, 0x02)                    # Motor A ON
+    fdc_write(code, 0x07)                       # RECALIBRATE
+    fdc_write(code, 0x00)                       # Drive 0
+    wait_int0(code)
+
+    # SENSE INTERRUPT STATUS (0x08) -> AL=ST0, AH=PCN -> report on 0x9034
+    fdc_write(code, 0x08)
+    fdc_read(code)
+    code += bytes([0x88, 0xC3])                 # mov bl, al (ST0)
+    fdc_read(code)
+    code += bytes([0x88, 0xC7])                 # mov bh, al (PCN)
+    code += bytes([0x89, 0xD8])                 # mov ax, bx
+    code += bytes([0xBA]) + struct.pack("<H", 0x9034)
+    code += bytes([0xEF])
+
+    # Program FDC DMA count (511) & 80186 DMA1 (0x8054 IO -> 0x7C00 RAM, 512 bytes, BYTE mode)
+    code += bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0)
+    out16(code, 0x8058, 511)                    # TC on 512th byte
+    out16(code, 0xFFD0, 0x8054)                 # D1SRCL = 0x8054 (FDC DMA)
+    out16(code, 0xFFD2, 0x0000)
+    out16(code, 0xFFD4, 0x7C00)                 # D1DSTL = 0x7C00 (boot sector buffer)
+    out16(code, 0xFFD6, 0x0000)
+    out16(code, 0xFFD8, 512)                    # D1TC   = 512 bytes
+    out16(code, 0xFFDA, 0xA246)                 # D1CON  = Mem dst inc, IO src fix, TC, DRQ1, START, BYTE
+
+    # Issue MFM READ DATA (C=0, H=0, R=1, N=2, EOT=9)
+    for b in [0x46, 0x00, 0x00, 0x00, 0x01, 0x02, 0x09, 0x2A, 0xFF]:
+        fdc_write(code, b)
+    wait_int0(code)
+
+    # Read 7 result bytes; report {ST1, ST0} on 0x9036
+    fdc_read(code)
+    code += bytes([0x88, 0xC3])                 # mov bl, al (ST0)
+    fdc_read(code)
+    code += bytes([0x88, 0xC7])                 # mov bh, al (ST1)
+    for _ in range(5):
+        fdc_read(code)
+    code += bytes([0x89, 0xD8])                 # mov ax, bx
+    code += bytes([0xBA]) + struct.pack("<H", 0x9036)
+    code += bytes([0xEF])
+
+    # Verify loaded boot sector words at 0x7C00 and 0x7DFE (0xAA55 signature)
+    code += bytes([0xA1]) + struct.pack("<H", 0x7C00)
+    code += bytes([0xBA]) + struct.pack("<H", 0x9038)
+    code += bytes([0xEF])
+    code += bytes([0xA1]) + struct.pack("<H", 0x7DFE)
+    code += bytes([0xBA]) + struct.pack("<H", 0x903A)
+    code += bytes([0xEF])
+
+    code += bytes([0xF4])                       # hlt
+    assert len(code) < ISR_INT0
+    rom[0:len(code)] = code
+
+    # Shared INT0 ISR (vector 0x0C): clear trap & FDC IRQ latches, increment [0x0300], EOI
+    isr0 = bytearray([0x50, 0x52])              # push ax; push dx
+    isr0 += bytes([0xBA]) + struct.pack("<H", 0x8048)
+    isr0 += bytes([0xED])                       # in ax, 0x8048 (clear trap_int)
+    isr0 += bytes([0xBA]) + struct.pack("<H", 0x805C)
+    isr0 += bytes([0xED])                       # in ax, 0x805C (clear fdc_int)
+    isr0 += bytes([0xFF, 0x06]) + struct.pack("<H", 0x0300)  # inc word ptr [0x0300]
+    out16(isr0, 0xFF22, 0x000C)                 # specific EOI for INT0
+    isr0 += bytes([0x5A, 0x58, 0xCF])           # pop dx; pop ax; iret
+    rom[ISR_INT0:ISR_INT0 + len(isr0)] = isr0
+
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_s80x86_with_phase6_iotrap_and_fdc(dut):
+    """End-to-end 80186 + DMA1 + IBM PC I/O Trap + Intel i8272A Floppy Boot Sector Load."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+
+    rom = build_phase6_iotrap_fdc_rom()
+    await load_rom_and_boot(dut, rom, [range(0, 0x300), range(0x7FF0, 0x8000)])
+
+    # Build 360 KB floppy image with boot sector magic at offset 0 and 0xAA55 at offset 510
+    floppy_a = bytearray(368640)
+    for i in range(512):
+        floppy_a[i] = i & 0xFF
+    floppy_a[0] = 0xEF
+    floppy_a[1] = 0xBE
+    floppy_a[510] = 0x55
+    floppy_a[511] = 0xAA
+
+    # Mount Drive A (360 KB, read-write)
+    await RisingEdge(dut.clk_sys)
+    dut.img_size.value = len(floppy_a)
+    dut.img_readonly.value = 0
+    dut.img_mounted.value = 0b01
+    await RisingEdge(dut.clk_sys)
+    dut.img_mounted.value = 0
+
+    io_writes = {}
+    halted = False
+    sd_active = False
+    sd_lba = 0
+    sd_pos = 0
+
+    for _ in range(30000):
+        # Virtual SD sector responder for Drive A reads
+        dut.sd_buff_wr.value = 0
+        if not sd_active:
+            dut.sd_ack.value = 0
+            if int(dut.sd_rd.value) & 0b01:
+                sd_active = True
+                sd_lba = int(dut.sd_lba0.value)
+                sd_pos = 0
+                dut.sd_ack.value = 0b01
+        else:
+            if sd_pos < 512:
+                dut.sd_buff_addr.value = sd_pos
+                dut.sd_buff_dout.value = floppy_a[sd_lba * 512 + sd_pos]
+                dut.sd_buff_wr.value = 1
+                sd_pos += 1
+            else:
+                dut.sd_ack.value = 0
+                sd_active = False
+
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"CPU did not complete Phase 6 I/O Trap + FDC test; io_writes={io_writes}"
+    expected = {
+        0x9030: 0x03D8,  # Trapped IBM PC I/O address via DMA1
+        0x9032: 0x1234,  # Trapped IBM PC I/O data via DMA1
+        0x9034: 0x0020,  # FDC RECALIBRATE SENSE INT: PCN=0, ST0=0x20
+        0x9036: 0x0000,  # FDC READ DATA normal termination: ST1=0, ST0=0
+        0x9038: 0xBEEF,  # Boot sector word 0 loaded at RAM 0x7C00 via DMA1
+        0x903A: 0xAA55,  # Boot sector signature at RAM 0x7DFE via DMA1
+    }
+    for port, exp in expected.items():
+        got = io_writes.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+    assert int(dut.led_fdd0.value) == 1
+    assert int(dut.led_fdd1.value) == 0

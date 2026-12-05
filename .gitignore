@@ -38,3 +38,14 @@ c5_pin_model_dump.txt
 *_netlist
 *.cdf
 **/.DS_Store
+sim/build/
+sim/obj_dir/
+sim/sim_build/
+sim/tests/sim_build*/
+sim/tests/results*.xml
+sim/*.vcd
+sim/*.fst
+sim/*.png
+sim/results.xml
+**/__pycache__/
+.pytest_cache/

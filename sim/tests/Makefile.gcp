@@ -1,0 +1,12 @@
+SIM := verilator
+TOPLEVEL_LANG := verilog
+ROOT_DIR := $(abspath ..)
+VERILOG_SOURCES := $(ROOT_DIR)/rtl/mindset_gcp.sv
+TOPLEVEL := mindset_gcp
+MODULE := test_gcp
+EXTRA_ARGS := -Wall
+SIM_BUILD := $(CURDIR)/tests/sim_build_gcp
+COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_gcp.xml
+export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

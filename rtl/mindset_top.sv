@@ -1,0 +1,1003 @@
+//============================================================================
+//  1984 Mindset Personal Computer - MiSTer FPGA Core
+//  Phase 6 Top-Level Architecture:
+//    - Single 28.636363 MHz clock domain + exact subsystem clock enables
+//    - s80x86 Intel 80186-ISA CPU core + MemArbiter
+//    - Intel 80186 Integrated Peripheral Control Block (PIC, 3 Timers, 2-ch DMA)
+//    - Custom Mindset VDP (0x8320-0x8323) & GCP Blitter (0x8300-0x8301)
+//    - Auxiliary Microcontrollers:
+//        * System i8042 (0x8280-0x8283 @ 7.159 MHz): LEDs, Module ID, INT3, Kbd RX
+//        * On-board Sound i8042 (0x82A0-0x82A3 @ 6.000 MHz) + Stereo Module (0x8080-0x80BF, ID 0x13)
+//        * Keyboard/Mouse/Joystick i8749 (@ 6.000 MHz)
+//    - IBM PC Hardware I/O Trap (0x0000-0x7FFF, 0x8040 DMA FIFO, 0x8048 IRQ clear)
+//    - Intel i8272A Floppy Disk Controller (0x8050-0x8062, dual 360 KB DD drives)
+//    - Unified multi-master Memory arbiter (DMA > GCP > CPU) & I/O arbiter (DMA > CPU)
+//    - Mindset memory map:
+//        0x00000 - 0x3FFFF : 256 KB System RAM (BRAM)
+//        0xB8000 - 0xBFFFF :  32 KB Dual-Port VRAM (BRAM)
+//        0xF8000 - 0xFFFFF :  32 KB BIOS ROM (BRAM, loaded via ioctl)
+//    - Progressive 752x480 @ 59.94 Hz (640x400 active window) video timing
+//============================================================================
+
+`default_nettype none
+
+module mindset_top (
+    input  logic        clk_sys,
+    input  logic        reset,
+
+    // ROM download interface (hps_io ioctl)
+    //   Supports both concatenated 38 KB boot.rom on index 0:
+    //     0x0000-0x7FFF: 32 KB Main BIOS
+    //     0x8000-0x87FF:  2 KB System i8042 ROM (253002-001.u17)
+    //     0x8800-0x8FFF:  2 KB Sound i8042 ROM  (253006-001.u16)
+    //     0x9000-0x97FF:  2 KB Keyboard i8749 ROM (kbd_v3.0.bin)
+    //   and separate ioctl indices: 0=BIOS, 1=Sys, 2=Sound, 3=Kbd
+    input  logic        ioctl_download,
+    input  logic [7:0]  ioctl_index,
+    input  logic [24:0] ioctl_addr,
+    input  logic [7:0]  ioctl_dout,
+    input  logic        ioctl_wr,
+
+    // HID & Configuration inputs
+    input  logic [10:0] ps2_key,
+    input  logic [24:0] ps2_mouse,
+    input  logic [15:0] joystick_0,
+    input  logic        stereo_en,
+    input  logic        rs232_en,
+
+    // Optional Slot 1 RS-232 Serial pins (MiSTer UART_*)
+    input  logic        uart_rxd,
+    output logic        uart_txd,
+    input  logic        uart_cts,
+    output logic        uart_rts,
+    input  logic        uart_dsr,
+    output logic        uart_dtr,
+
+    // Dual Floppy Virtual Drive interface (MiSTer hps_io VDNUM=2, BLKSZ=2)
+    input  logic [1:0]  img_mounted,
+    input  logic        img_readonly,
+    input  logic [63:0] img_size,
+    output logic [31:0] sd_lba0,
+    output logic [31:0] sd_lba1,
+    output logic [1:0]  sd_rd,
+    output logic [1:0]  sd_wr,
+    input  logic [1:0]  sd_ack,
+    input  logic [8:0]  sd_buff_addr,
+    input  logic [7:0]  sd_buff_dout,
+    output logic [7:0]  sd_buff_din0,
+    output logic [7:0]  sd_buff_din1,
+    input  logic        sd_buff_wr,
+
+    // External interrupt / DMA / timer hooks (for peripherals & testbenches)
+    input  logic [3:0]  ext_int,
+    input  logic [1:0]  ext_drq,
+    input  logic [1:0]  tmrin,
+
+    // Video output (28.636363 MHz pixel clock, 752x480 @ 59.94 Hz)
+    output logic        ce_pix,
+    output logic [7:0]  vga_r,
+    output logic [7:0]  vga_g,
+    output logic [7:0]  vga_b,
+    output logic        vga_hs,
+    output logic        vga_vs,
+    output logic        vga_hblank,
+    output logic        vga_vblank,
+    output logic        vga_de,
+
+    // Audio output (16-bit signed stereo)
+    output logic [15:0] audio_l,
+    output logic [15:0] audio_r,
+
+    // Status LEDs
+    output logic        led_red,
+    output logic        led_yellow,
+    output logic        led_green,
+    output logic        led_fdd0,
+    output logic        led_fdd1,
+
+    // Debug / simulation observation ports
+    output logic [19:0] dbg_bus_addr,
+    output logic [15:0] dbg_bus_data,
+    output logic        dbg_io_wr,
+    output logic        dbg_io_rd,
+    output logic        dbg_mem_wr,
+    output logic [15:0] dbg_last_io_addr,
+    output logic [15:0] dbg_last_io_data,
+    output logic        dbg_cpu_halted
+);
+
+    // -------------------------------------------------------------------------
+    // Clocks
+    // -------------------------------------------------------------------------
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic ce_vdp_2x;
+    logic ce_pix_native;
+    logic ce_syscpu;
+    logic ce_6m;
+    logic ce_fdc;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    mindset_clocks clocks (
+        .clk_sys   (clk_sys),
+        .reset     (reset),
+        .ce_vdp_2x (ce_vdp_2x),
+        .ce_pix    (ce_pix_native),
+        .ce_syscpu (ce_syscpu),
+        .ce_6m     (ce_6m),
+        .ce_fdc    (ce_fdc)
+    );
+
+    // Hold CPU + PCB + MCUs in reset while any ROM (indices 0..3) is downloading
+    logic cpu_reset;
+    always_ff @(posedge clk_sys) begin
+        if (reset)
+            cpu_reset <= 1'b1;
+        else
+            cpu_reset <= ioctl_download && (ioctl_index <= 8'd3);
+    end
+
+    // -------------------------------------------------------------------------
+    // s80x86 CPU Core
+    // -------------------------------------------------------------------------
+    logic [19:1] instr_m_addr;
+    logic [15:0] instr_m_data_in;
+    logic        instr_m_access;
+    logic        instr_m_ack;
+
+    logic [19:1] data_m_addr;
+    logic [15:0] data_m_data_in;
+    logic [15:0] data_m_data_out;
+    logic        data_m_access;
+    logic        data_m_ack;
+    logic        data_m_wr_en;
+    logic [1:0]  data_m_bytesel;
+    logic        d_io;
+
+    logic        pcb_cpu_intr;
+    logic [7:0]  pcb_cpu_irq;
+    logic        cpu_inta;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        cpu_lock;
+    logic        debug_stopped;
+    logic [15:0] debug_val;
+    logic [1:0]  pcb_tmrout;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    Core cpu (
+        .clk             (clk_sys),
+        .reset           (cpu_reset),
+        .nmi             (1'b0),
+        .intr            (pcb_cpu_intr),
+        .irq             (pcb_cpu_irq),
+        .inta            (cpu_inta),
+        .instr_m_addr    (instr_m_addr),
+        .instr_m_data_in (instr_m_data_in),
+        .instr_m_access  (instr_m_access),
+        .instr_m_ack     (instr_m_ack),
+        .data_m_addr     (data_m_addr),
+        .data_m_data_in  (data_m_data_in),
+        .data_m_data_out (data_m_data_out),
+        .data_m_access   (data_m_access),
+        .data_m_ack      (data_m_ack),
+        .data_m_wr_en    (data_m_wr_en),
+        .data_m_bytesel  (data_m_bytesel),
+        .d_io            (d_io),
+        .lock            (cpu_lock),
+        .debug_stopped   (debug_stopped),
+        .debug_seize     (1'b0),
+        .debug_addr      (8'h00),
+        .debug_run       (1'b0),
+        .debug_val       (debug_val),
+        .debug_wr_val    (16'h0000),
+        .debug_wr_en     (1'b0)
+    );
+
+    // -------------------------------------------------------------------------
+    // Intel 80186 Integrated Peripheral Control Block (PCB)
+    // -------------------------------------------------------------------------
+    logic        reloc_is_mem;
+    logic [11:0] reloc_base;
+
+    logic        pcb_io_match;
+    logic        pcb_mem_match;
+    logic        cpu_pcb_access;
+    logic [15:0] pcb_rdata;
+    logic        pcb_ack;
+
+    assign pcb_io_match   = !reloc_is_mem && d_io  && (data_m_addr[15:8] == reloc_base[7:0]);
+    assign pcb_mem_match  =  reloc_is_mem && !d_io && (data_m_addr[19:8] == reloc_base[11:0]);
+    assign cpu_pcb_access = data_m_access && (pcb_io_match || pcb_mem_match);
+
+    // DMA bus-master wires from PCB
+    logic        dma_req;
+    logic        dma_is_io;
+    logic [19:1] dma_addr;
+    logic        dma_wr_en;
+    logic [1:0]  dma_bytesel;
+    logic [15:0] dma_wdata;
+    logic [15:0] dma_rdata;
+    logic        dma_ack;
+
+    logic        vdp_irq_vblank;
+    logic        vdp_irq_scanline;
+    logic        syscpu_int3;
+    logic        fdc_int;
+    logic        fdc_drq;
+    logic        trap_int;
+    logic        trap_drq;
+
+    logic [3:0]  pcb_ext_int;
+    logic [1:0]  pcb_ext_drq;
+    assign pcb_ext_int = {
+        ext_int[3] | syscpu_int3,
+        ext_int[2] | vdp_irq_scanline,
+        ext_int[1] | vdp_irq_vblank,
+        ext_int[0] | fdc_int | trap_int
+    };
+    assign pcb_ext_drq = {
+        ext_drq[1] | fdc_drq | trap_drq,
+        ext_drq[0]
+    };
+
+    i80186_pcb pcb (
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .ce_6m        (ce_6m),
+        .reg_access   (cpu_pcb_access),
+        .reg_wr_en    (data_m_wr_en),
+        .reg_bytesel  (data_m_bytesel),
+        .reg_addr     (data_m_addr[7:1]),
+        .reg_wdata    (data_m_data_out),
+        .reg_rdata    (pcb_rdata),
+        .reg_ack      (pcb_ack),
+        .reloc_is_mem (reloc_is_mem),
+        .reloc_base   (reloc_base),
+        .cpu_intr     (pcb_cpu_intr),
+        .cpu_irq      (pcb_cpu_irq),
+        .cpu_inta     (cpu_inta),
+        .ext_int      (pcb_ext_int),
+        .tmrin        (tmrin),
+        .tmrout       (pcb_tmrout),
+        .ext_drq      (pcb_ext_drq),
+        .dma_req      (dma_req),
+        .dma_is_io    (dma_is_io),
+        .dma_addr     (dma_addr),
+        .dma_wr_en    (dma_wr_en),
+        .dma_bytesel  (dma_bytesel),
+        .dma_wdata    (dma_wdata),
+        .dma_rdata    (dma_rdata),
+        .dma_ack      (dma_ack)
+    );
+
+    // Route CPU data bus between PCB, External I/O, and Data Memory
+    logic        cpu_dmem_access;
+    logic        cpu_dmem_ack;
+    logic [15:0] cpu_dmem_rdata;
+
+    logic        cpu_io_access;
+    logic        cpu_io_ack;
+    logic [15:0] cpu_io_rdata;
+
+    assign cpu_dmem_access = data_m_access && !d_io && !pcb_mem_match;
+    assign cpu_io_access   = data_m_access &&  d_io && !pcb_io_match;
+
+    assign data_m_ack = pcb_ack | cpu_io_ack | cpu_dmem_ack;
+
+    always_comb begin
+        if (pcb_ack)
+            data_m_data_in = pcb_rdata;
+        else if (cpu_io_ack)
+            data_m_data_in = cpu_io_rdata;
+        else
+            data_m_data_in = cpu_dmem_rdata;
+    end
+
+    // -------------------------------------------------------------------------
+    // CPU Instruction / Data Memory Arbiter
+    // -------------------------------------------------------------------------
+    logic [19:1] cpu_mem_addr;
+    logic [15:0] cpu_mem_rdata;
+    logic [15:0] cpu_mem_wdata;
+    logic        cpu_mem_access;
+    logic        cpu_mem_ack;
+    logic        cpu_mem_wr_en;
+    logic [1:0]  cpu_mem_bytesel;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        cpu_mem_q_b;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    MemArbiter cpu_mem_arbiter (
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .a_m_addr     (instr_m_addr),
+        .a_m_data_in  (instr_m_data_in),
+        .a_m_data_out (16'h0000),
+        .a_m_access   (instr_m_access),
+        .a_m_ack      (instr_m_ack),
+        .a_m_wr_en    (1'b0),
+        .a_m_bytesel  (2'b11),
+        .b_m_addr     (data_m_addr),
+        .b_m_data_in  (cpu_dmem_rdata),
+        .b_m_data_out (data_m_data_out),
+        .b_m_access   (cpu_dmem_access),
+        .b_m_ack      (cpu_dmem_ack),
+        .b_m_wr_en    (data_m_wr_en),
+        .b_m_bytesel  (data_m_bytesel),
+        .q_m_addr     (cpu_mem_addr),
+        .q_m_data_in  (cpu_mem_rdata),
+        .q_m_data_out (cpu_mem_wdata),
+        .q_m_access   (cpu_mem_access),
+        .q_m_ack      (cpu_mem_ack),
+        .q_m_wr_en    (cpu_mem_wr_en),
+        .q_m_bytesel  (cpu_mem_bytesel),
+        .q_b          (cpu_mem_q_b)
+    );
+
+    // -------------------------------------------------------------------------
+    // Unified Multi-Master System Memory Arbiter (DMA > GCP > CPU)
+    // -------------------------------------------------------------------------
+    logic        gcp_mem_req;
+    logic [19:1] gcp_mem_addr;
+    logic        gcp_mem_wr_en;
+    logic [1:0]  gcp_mem_bytesel;
+    logic [15:0] gcp_mem_wdata;
+    logic        gcp_mem_ack;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        gcp_busy;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    logic dma_mem_req;
+    assign dma_mem_req = dma_req && !dma_is_io;
+
+    typedef enum logic [1:0] {
+        MEM_OWNER_NONE = 2'd0,
+        MEM_OWNER_DMA  = 2'd1,
+        MEM_OWNER_GCP  = 2'd2,
+        MEM_OWNER_CPU  = 2'd3
+    } mem_owner_t;
+
+    mem_owner_t  mem_owner_r;
+    logic        mem_busy;
+    mem_owner_t  mem_grant_comb;
+
+    always_comb begin
+        if (mem_busy)
+            mem_grant_comb = MEM_OWNER_NONE;
+        else if (dma_mem_req)
+            mem_grant_comb = MEM_OWNER_DMA;
+        else if (gcp_mem_req)
+            mem_grant_comb = MEM_OWNER_GCP;
+        else if (cpu_mem_access)
+            mem_grant_comb = MEM_OWNER_CPU;
+        else
+            mem_grant_comb = MEM_OWNER_NONE;
+    end
+
+    logic        mem_access;
+    logic [19:1] mem_addr;
+    logic        mem_wr_en;
+    logic [1:0]  mem_bytesel;
+    logic [15:0] mem_wdata;
+    logic [15:0] mem_rdata;
+
+    always_comb begin
+        mem_access  = (mem_grant_comb != MEM_OWNER_NONE);
+        case (mem_grant_comb)
+            MEM_OWNER_DMA: begin
+                mem_addr    = dma_addr;
+                mem_wr_en   = dma_wr_en;
+                mem_bytesel = dma_bytesel;
+                mem_wdata   = dma_wdata;
+            end
+            MEM_OWNER_GCP: begin
+                mem_addr    = gcp_mem_addr;
+                mem_wr_en   = gcp_mem_wr_en;
+                mem_bytesel = gcp_mem_bytesel;
+                mem_wdata   = gcp_mem_wdata;
+            end
+            default: begin
+                mem_addr    = cpu_mem_addr;
+                mem_wr_en   = cpu_mem_wr_en;
+                mem_bytesel = cpu_mem_bytesel;
+                mem_wdata   = cpu_mem_wdata;
+            end
+        endcase
+    end
+
+    logic dma_mem_ack;
+    assign dma_mem_ack   = mem_busy && (mem_owner_r == MEM_OWNER_DMA);
+    assign gcp_mem_ack   = mem_busy && (mem_owner_r == MEM_OWNER_GCP);
+    assign cpu_mem_ack   = mem_busy && (mem_owner_r == MEM_OWNER_CPU);
+    assign cpu_mem_rdata = mem_rdata;
+
+    // -------------------------------------------------------------------------
+    // Mindset Memory Map (16-bit word-addressed BRAMs)
+    //   0x00000 - 0x3FFFF : 256 KB System RAM (131072 x 16-bit)
+    //   0xB8000 - 0xBFFFF :  32 KB Video RAM  ( 16384 x 16-bit, dual-port)
+    //   0xF8000 - 0xFFFFF :  32 KB BIOS ROM   ( 16384 x 16-bit)
+    // -------------------------------------------------------------------------
+    logic sel_ram;
+    logic sel_vram;
+    logic sel_rom;
+
+    assign sel_ram  = (mem_addr[19:18] == 2'b00);       // 0x00000 - 0x3FFFF
+    assign sel_vram = (mem_addr[19:15] == 5'b10111);    // 0xB8000 - 0xBFFFF
+    assign sel_rom  = (mem_addr[19:15] == 5'b11111);    // 0xF8000 - 0xFFFFF
+
+    // 256 KB System RAM (byte-lane split for clean M10K BRAM inference)
+    logic [7:0] sys_ram_lo [0:131071];
+    logic [7:0] sys_ram_hi [0:131071];
+    logic [7:0] ram_q_lo, ram_q_hi;
+
+    always_ff @(posedge clk_sys) begin
+        if (mem_access && sel_ram && mem_wr_en && mem_bytesel[0])
+            sys_ram_lo[mem_addr[17:1]] <= mem_wdata[7:0];
+        ram_q_lo <= sys_ram_lo[mem_addr[17:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (mem_access && sel_ram && mem_wr_en && mem_bytesel[1])
+            sys_ram_hi[mem_addr[17:1]] <= mem_wdata[15:8];
+        ram_q_hi <= sys_ram_hi[mem_addr[17:1]];
+    end
+
+    // 32 KB Dual-Port Video RAM (Port A: CPU/DMA/GCP, Port B: VDP scanout)
+    logic [7:0]  vram_lo [0:16383];
+    logic [7:0]  vram_hi [0:16383];
+    logic [7:0]  vram_q_lo, vram_q_hi;
+    logic [13:0] vdp_vram_addr;
+    logic [15:0] vdp_vram_data;
+
+    always_ff @(posedge clk_sys) begin
+        if (mem_access && sel_vram && mem_wr_en && mem_bytesel[0])
+            vram_lo[mem_addr[14:1]] <= mem_wdata[7:0];
+        vram_q_lo <= vram_lo[mem_addr[14:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (mem_access && sel_vram && mem_wr_en && mem_bytesel[1])
+            vram_hi[mem_addr[14:1]] <= mem_wdata[15:8];
+        vram_q_hi <= vram_hi[mem_addr[14:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        vdp_vram_data <= {vram_hi[vdp_vram_addr], vram_lo[vdp_vram_addr]};
+    end
+
+    // 32 KB BIOS ROM + 3x 2 KB MCU ROMs (writable via ioctl_download)
+    logic [7:0] bios_rom_lo [0:16383];
+    logic [7:0] bios_rom_hi [0:16383];
+    logic [7:0] rom_q_lo, rom_q_hi;
+    logic       bios_dl_wr;
+    logic       syscpu_rom_wr;
+    logic       sndcpu_rom_wr;
+    logic       kbdcpu_rom_wr;
+
+    assign bios_dl_wr    = ioctl_download && ioctl_wr && (ioctl_index == 8'd0) && (ioctl_addr[24:15] == 10'd0);
+    assign syscpu_rom_wr = ioctl_download && ioctl_wr && (
+                               ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0010)) ||
+                               ((ioctl_index == 8'd1) && (ioctl_addr[24:11] == 14'd0))
+                           );
+    assign sndcpu_rom_wr = ioctl_download && ioctl_wr && (
+                               ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0011)) ||
+                               ((ioctl_index == 8'd2) && (ioctl_addr[24:11] == 14'd0))
+                           );
+    assign kbdcpu_rom_wr = ioctl_download && ioctl_wr && (
+                               ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0012)) ||
+                               ((ioctl_index == 8'd3) && (ioctl_addr[24:11] == 14'd0))
+                           );
+
+    always_ff @(posedge clk_sys) begin
+        if (bios_dl_wr && !ioctl_addr[0])
+            bios_rom_lo[ioctl_addr[14:1]] <= ioctl_dout;
+        rom_q_lo <= bios_rom_lo[mem_addr[14:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (bios_dl_wr && ioctl_addr[0])
+            bios_rom_hi[ioctl_addr[14:1]] <= ioctl_dout;
+        rom_q_hi <= bios_rom_hi[mem_addr[14:1]];
+    end
+
+    // Memory arbiter busy + region tracking (1-cycle synchronous latency)
+    logic [1:0] mem_region_r;
+    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+        if (cpu_reset) begin
+            mem_busy     <= 1'b0;
+            mem_owner_r  <= MEM_OWNER_NONE;
+            mem_region_r <= 2'd0;
+        end else if (mem_busy) begin
+            mem_busy    <= 1'b0;
+            mem_owner_r <= MEM_OWNER_NONE;
+        end else if (mem_access) begin
+            mem_busy    <= 1'b1;
+            mem_owner_r <= mem_grant_comb;
+            if (sel_ram)
+                mem_region_r <= 2'd1;
+            else if (sel_vram)
+                mem_region_r <= 2'd2;
+            else if (sel_rom)
+                mem_region_r <= 2'd3;
+            else
+                mem_region_r <= 2'd0;
+        end
+    end
+
+    always_comb begin
+        case (mem_region_r)
+            2'd1:    mem_rdata = {ram_q_hi,  ram_q_lo};
+            2'd2:    mem_rdata = {vram_q_hi, vram_q_lo};
+            2'd3:    mem_rdata = {rom_q_hi,  rom_q_lo};
+            default: mem_rdata = 16'hFFFF;
+        endcase
+    end
+
+    // -------------------------------------------------------------------------
+    // Unified External I/O Bus Arbiter (DMA > CPU) + Peripheral Decode
+    // -------------------------------------------------------------------------
+    logic dma_io_req;
+    assign dma_io_req = dma_req && dma_is_io;
+
+    logic        io_busy;
+    logic        io_owner_dma; // 1 = DMA, 0 = CPU
+    logic        io_is_vdp_r;
+    logic        io_is_gcp_r;
+    logic        io_grant_dma;
+    logic        io_start;
+    logic [15:1] io_bus_addr;
+    logic        io_bus_wr_en;
+    logic [1:0]  io_bus_bytesel;
+    logic [15:0] io_bus_wdata;
+
+    assign io_grant_dma   = !io_busy && dma_io_req;
+    assign io_start       = !io_busy && (dma_io_req || cpu_io_access);
+    assign io_bus_addr    = io_grant_dma ? dma_addr[15:1] : data_m_addr[15:1];
+    assign io_bus_wr_en   = io_grant_dma ? dma_wr_en      : data_m_wr_en;
+    assign io_bus_bytesel = io_grant_dma ? dma_bytesel    : data_m_bytesel;
+    assign io_bus_wdata   = io_grant_dma ? dma_wdata      : data_m_data_out;
+
+    // Decode Mindset I/O Peripherals:
+    //   0x0000 - 0x7FFF : IBM PC Hardware I/O Trap (CPU accesses only)
+    //   0x8040 - 0x8041 : Trap DMA1 FIFO Read
+    //   0x8048 - 0x8049 : Trap Interrupt Clear
+    //   0x8050          : FDC Control (W)
+    //   0x8054          : FDC DMA Data (RW)
+    //   0x8058 - 0x8059 : FDC DMA Terminal Count (W, 16-bit)
+    //   0x805C - 0x805D : FDC Interrupt Clear (R)
+    //   0x8060          : i8272A Main Status Register (R)
+    //   0x8062          : i8272A Command/Data/Result FIFO (RW)
+    //   0x8080 - 0x80BF : Slot 0 Stereo Sound Module (ID 0x13 or i8042)
+    //   0x80C0 - 0x80FF : Slot 1 RS-232 Serial Module (ID 0x73/0xF3 or INS8250)
+    //   0x8280 - 0x8283 : System MCU i8042 (umask16 0x00FF, a0 = addr[1])
+    //   0x82A0 - 0x82A3 : On-board Sound MCU i8042 (umask16 0x00FF, a0 = addr[1])
+    //   0x8300 - 0x8301 : GCP Blitter
+    //   0x8320 - 0x8323 : VDP
+    logic trap_win_sel;
+    logic trap_dma_sel;
+    logic trap_clr_sel;
+    logic fdc_ctrl_sel;
+    logic fdc_dma_sel;
+    logic fdc_dma_cnt_sel;
+    logic fdc_irq_clr_sel;
+    logic fdc_msr_sel;
+    logic fdc_fifo_sel;
+    logic slot0_io_sel;
+    logic slot1_io_sel;
+    logic syscpu_io_sel;
+    logic sndcpu_io_sel;
+    logic vdp_io_sel;
+    logic gcp_io_sel;
+
+    assign trap_win_sel    = (io_bus_addr[15] == 1'b0) && !io_grant_dma;
+    assign trap_dma_sel    = (io_bus_addr[15:1] == 15'h4020);
+    assign trap_clr_sel    = (io_bus_addr[15:1] == 15'h4024);
+    assign fdc_ctrl_sel    = (io_bus_addr[15:1] == 15'h4028);
+    assign fdc_dma_sel     = (io_bus_addr[15:1] == 15'h402A);
+    assign fdc_dma_cnt_sel = (io_bus_addr[15:1] == 15'h402C);
+    assign fdc_irq_clr_sel = (io_bus_addr[15:1] == 15'h402E);
+    assign fdc_msr_sel     = (io_bus_addr[15:1] == 15'h4030);
+    assign fdc_fifo_sel    = (io_bus_addr[15:1] == 15'h4031);
+    assign slot0_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_10);
+    assign slot1_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_11);
+    assign syscpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1000_00);
+    assign sndcpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1010_00);
+    assign vdp_io_sel      = (io_bus_addr[15:2] == 14'b1000_0011_0010_00);
+    assign gcp_io_sel      = (io_bus_addr[15:1] == 15'h4180);
+
+    // Single-cycle I/O slave strobes
+    logic        trap_access_stb, trap_dma_rd_stb, trap_clr_stb;
+    logic [15:0] trap_dma_rdata;
+
+    logic        fdc_ctrl_wr_stb, fdc_dma_rd_stb, fdc_dma_wr_stb;
+    logic        fdc_dma_cnt_wr_stb, fdc_irq_clr_stb;
+    logic        fdc_fifo_rd_stb, fdc_fifo_wr_stb;
+    logic [7:0]  fdc_msr_rdata, fdc_fifo_rdata, fdc_dma_rdata;
+
+    logic        rs232_host_rd, rs232_host_wr;
+    logic [7:0]  rs232_host_rdata;
+
+    logic        syscpu_host_rd, syscpu_host_wr;
+    logic        snd_ob_rd,      snd_ob_wr;
+    logic        snd_slot0_rd,   snd_slot0_wr;
+    logic [7:0]  syscpu_host_rdata;
+    logic [7:0]  snd_ob_rdata;
+    logic [7:0]  snd_slot0_rdata;
+
+    assign trap_access_stb    = io_start && trap_win_sel;
+    assign trap_dma_rd_stb    = io_start && trap_dma_sel    && !io_bus_wr_en;
+    assign trap_clr_stb       = io_start && trap_clr_sel    && !io_bus_wr_en;
+
+    assign fdc_ctrl_wr_stb    = io_start && fdc_ctrl_sel    &&  io_bus_wr_en && io_bus_bytesel[0];
+    assign fdc_dma_rd_stb     = io_start && fdc_dma_sel     && !io_bus_wr_en && io_bus_bytesel[0];
+    assign fdc_dma_wr_stb     = io_start && fdc_dma_sel     &&  io_bus_wr_en && io_bus_bytesel[0];
+    assign fdc_dma_cnt_wr_stb = io_start && fdc_dma_cnt_sel &&  io_bus_wr_en;
+    assign fdc_irq_clr_stb    = io_start && fdc_irq_clr_sel && !io_bus_wr_en;
+    assign fdc_fifo_rd_stb    = io_start && fdc_fifo_sel    && !io_bus_wr_en && io_bus_bytesel[0];
+    assign fdc_fifo_wr_stb    = io_start && fdc_fifo_sel    &&  io_bus_wr_en && io_bus_bytesel[0];
+
+    assign rs232_host_rd  = io_start && slot1_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
+    assign rs232_host_wr  = io_start && slot1_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
+
+    assign syscpu_host_rd = io_start && syscpu_io_sel && !io_bus_wr_en && io_bus_bytesel[0];
+    assign syscpu_host_wr = io_start && syscpu_io_sel &&  io_bus_wr_en && io_bus_bytesel[0];
+    assign snd_ob_rd      = io_start && sndcpu_io_sel && !io_bus_wr_en && io_bus_bytesel[0];
+    assign snd_ob_wr      = io_start && sndcpu_io_sel &&  io_bus_wr_en && io_bus_bytesel[0];
+    assign snd_slot0_rd   = io_start && slot0_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
+    assign snd_slot0_wr   = io_start && slot0_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
+
+    logic        vdp_io_access;
+    logic        vdp_io_wr_en;
+    logic        vdp_io_addr_ctrl;
+    logic [15:0] vdp_io_wdata;
+    logic [15:0] vdp_io_rdata;
+    logic        vdp_io_ack;
+
+    logic        gcp_io_access;
+    logic        gcp_io_wr_en;
+    logic [15:0] gcp_io_rdata;
+    logic        gcp_io_ack;
+
+    // Latch request parameters when multi-cycle I/O slave is selected
+    logic        io_wr_r;
+    logic        io_addr_bit1_r;
+    logic [15:0] io_wdata_r;
+    logic [15:0] io_fast_rdata_r;
+
+    assign vdp_io_access    = (io_start && vdp_io_sel) || (io_busy && io_is_vdp_r);
+    assign vdp_io_wr_en     = io_busy ? io_wr_r        : io_bus_wr_en;
+    assign vdp_io_addr_ctrl = io_busy ? io_addr_bit1_r : io_bus_addr[1];
+    assign vdp_io_wdata     = io_busy ? io_wdata_r     : io_bus_wdata;
+
+    assign gcp_io_access    = (io_start && gcp_io_sel) || (io_busy && io_is_gcp_r);
+    assign gcp_io_wr_en     = io_busy ? io_wr_r        : io_bus_wr_en;
+
+    logic        io_default_ack;
+    logic        io_done;
+    logic [15:0] io_bus_rdata;
+
+    assign io_default_ack = io_busy && !io_is_vdp_r && !io_is_gcp_r;
+    assign io_done        = io_is_vdp_r ? vdp_io_ack :
+                            io_is_gcp_r ? gcp_io_ack :
+                                          io_default_ack;
+    assign io_bus_rdata   = io_is_vdp_r ? vdp_io_rdata :
+                            io_is_gcp_r ? gcp_io_rdata :
+                                          io_fast_rdata_r;
+
+    logic dma_io_ack;
+    assign dma_io_ack   = io_done &&  io_owner_dma;
+    assign cpu_io_ack   = io_done && !io_owner_dma;
+    assign cpu_io_rdata = io_bus_rdata;
+
+    // Combine Memory and I/O responses back to PCB DMA master
+    assign dma_ack   = dma_is_io ? dma_io_ack   : dma_mem_ack;
+    assign dma_rdata = dma_is_io ? io_bus_rdata : mem_rdata;
+
+    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+        if (cpu_reset) begin
+            io_busy          <= 1'b0;
+            io_owner_dma     <= 1'b0;
+            io_is_vdp_r      <= 1'b0;
+            io_is_gcp_r      <= 1'b0;
+            io_wr_r          <= 1'b0;
+            io_addr_bit1_r   <= 1'b0;
+            io_wdata_r       <= 16'h0000;
+            io_fast_rdata_r  <= 16'h0000;
+            dbg_io_wr        <= 1'b0;
+            dbg_io_rd        <= 1'b0;
+            dbg_last_io_addr <= 16'h0000;
+            dbg_last_io_data <= 16'h0000;
+        end else begin
+            dbg_io_wr <= 1'b0;
+            dbg_io_rd <= 1'b0;
+
+            if (io_busy) begin
+                if (io_done) begin
+                    io_busy     <= 1'b0;
+                    io_is_vdp_r <= 1'b0;
+                    io_is_gcp_r <= 1'b0;
+                end
+            end else if (io_start) begin
+                io_busy        <= 1'b1;
+                io_owner_dma   <= io_grant_dma;
+                io_is_vdp_r    <= vdp_io_sel;
+                io_is_gcp_r    <= gcp_io_sel;
+                io_wr_r        <= io_bus_wr_en;
+                io_addr_bit1_r <= io_bus_addr[1];
+                io_wdata_r     <= io_bus_wdata;
+
+                // Latch single-cycle slave readback on io_start edge
+                if (trap_dma_sel)
+                    io_fast_rdata_r <= trap_dma_rdata;
+                else if (fdc_dma_sel)
+                    io_fast_rdata_r <= {8'h00, fdc_dma_rdata};
+                else if (fdc_msr_sel)
+                    io_fast_rdata_r <= {8'h00, fdc_msr_rdata};
+                else if (fdc_fifo_sel)
+                    io_fast_rdata_r <= {8'h00, fdc_fifo_rdata};
+                else if (syscpu_io_sel)
+                    io_fast_rdata_r <= {8'h00, syscpu_host_rdata};
+                else if (sndcpu_io_sel)
+                    io_fast_rdata_r <= {8'h00, snd_ob_rdata};
+                else if (slot0_io_sel)
+                    io_fast_rdata_r <= {8'h00, snd_slot0_rdata};
+                else if (slot1_io_sel)
+                    io_fast_rdata_r <= {8'h00, rs232_host_rdata};
+                else
+                    io_fast_rdata_r <= 16'h0000;
+
+                dbg_last_io_addr <= {io_bus_addr, (io_bus_bytesel == 2'b10)};
+                if (io_bus_wr_en) begin
+                    dbg_io_wr        <= 1'b1;
+                    dbg_last_io_data <= io_bus_wdata;
+                end else begin
+                    dbg_io_rd        <= 1'b1;
+                end
+            end
+        end
+    end
+
+    // Debug observation outputs
+    assign dbg_bus_addr   = {mem_addr, 1'b0};
+    assign dbg_bus_data   = mem_wdata;
+    assign dbg_mem_wr     = mem_access && mem_wr_en;
+`ifdef VERILATOR
+    logic cpu_has_fetched;
+    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+        if (cpu_reset)
+            cpu_has_fetched <= 1'b0;
+        else if (cpu.Microcode.fifo_rd_en)
+            cpu_has_fetched <= 1'b1;
+    end
+    assign dbg_cpu_halted = cpu_has_fetched && cpu.is_hlt;
+`else
+    assign dbg_cpu_halted = 1'b0;
+`endif
+
+    // -------------------------------------------------------------------------
+    // Mindset Graphics Co-Processor (GCP Blitter, 0x8300 - 0x8301)
+    // -------------------------------------------------------------------------
+    mindset_gcp gcp (
+        .clk         (clk_sys),
+        .reset       (cpu_reset),
+        .io_access   (gcp_io_access),
+        .io_wr_en    (gcp_io_wr_en),
+        .io_rdata    (gcp_io_rdata),
+        .io_ack      (gcp_io_ack),
+        .mem_req     (gcp_mem_req),
+        .mem_addr    (gcp_mem_addr),
+        .mem_wr_en   (gcp_mem_wr_en),
+        .mem_bytesel (gcp_mem_bytesel),
+        .mem_wdata   (gcp_mem_wdata),
+        .mem_rdata   (mem_rdata),
+        .mem_ack     (gcp_mem_ack),
+        .busy        (gcp_busy)
+    );
+
+    // -------------------------------------------------------------------------
+    // Mindset Video Display Processor (VDP, 0x8320 - 0x8323)
+    // -------------------------------------------------------------------------
+    assign ce_pix = ce_vdp_2x;
+
+    mindset_vdp vdp (
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .ce_vdp       (ce_vdp_2x),
+        .io_access    (vdp_io_access),
+        .io_wr_en     (vdp_io_wr_en),
+        .io_addr_ctrl (vdp_io_addr_ctrl),
+        .io_wdata     (vdp_io_wdata),
+        .io_rdata     (vdp_io_rdata),
+        .io_ack       (vdp_io_ack),
+        .vram_addr    (vdp_vram_addr),
+        .vram_rdata   (vdp_vram_data),
+        .irq_vblank   (vdp_irq_vblank),
+        .irq_scanline (vdp_irq_scanline),
+        .vga_r        (vga_r),
+        .vga_g        (vga_g),
+        .vga_b        (vga_b),
+        .vga_hs       (vga_hs),
+        .vga_vs       (vga_vs),
+        .vga_hblank   (vga_hblank),
+        .vga_vblank   (vga_vblank),
+        .vga_de       (vga_de)
+    );
+
+    // -------------------------------------------------------------------------
+    // Keyboard / Mouse / Joystick MCU (Intel i8749 @ 6.000 MHz)
+    // -------------------------------------------------------------------------
+    logic kbd_tx;
+
+    mindset_kbd kbd (
+        .clk        (clk_sys),
+        .reset      (cpu_reset),
+        .ce_6m      (ce_6m),
+        .rom_wr     (kbdcpu_rom_wr),
+        .rom_addr   (ioctl_addr[10:0]),
+        .rom_wdata  (ioctl_dout),
+        .ps2_key    (ps2_key),
+        .ps2_mouse  (ps2_mouse),
+        .joystick_0 (joystick_0),
+        .kbd_tx     (kbd_tx)
+    );
+
+    // -------------------------------------------------------------------------
+    // System MCU (Intel i8042 @ 7.159091 MHz, I/O 0x8280 - 0x8283)
+    //   T0 = kbd_tx, T1 = ~fdc_int (1 until Phase 6)
+    //   P2[0] = ~yellow_led, P2[1] = ~green_led, P2[2] = ~red_led
+    //   P2[6] = ~module_id_mode, P2[7] = ~INT3
+    // -------------------------------------------------------------------------
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [7:0]  sys_p1_out, sys_p2_out, sys_bus_out;
+    logic        sys_p1_wr, sys_p2_wr, sys_bus_rd;
+    logic [11:0] sys_dbg_pc;
+    logic [7:0]  sys_dbg_a;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    mcs48_upi41 #(
+        .IS_UPI41(1'b1)
+    ) syscpu (
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .ce           (ce_syscpu),
+        .rom_wr       (syscpu_rom_wr),
+        .rom_addr     (ioctl_addr[10:0]),
+        .rom_wdata    (ioctl_dout),
+        .p1_in        (8'hFF),
+        .p1_out       (sys_p1_out),
+        .p1_wr_pulse  (sys_p1_wr),
+        .p2_in        (8'hFF),
+        .p2_out       (sys_p2_out),
+        .p2_wr_pulse  (sys_p2_wr),
+        .bus_in       (8'hFF),
+        .bus_out      (sys_bus_out),
+        .bus_rd_pulse (sys_bus_rd),
+        .t0_in        (kbd_tx),
+        .t1_in        (~fdc_int),
+        .irq_in       (1'b0),
+        .host_rd      (syscpu_host_rd),
+        .host_wr      (syscpu_host_wr),
+        .host_a0      (io_bus_addr[1]),
+        .host_wdata   (io_bus_wdata[7:0]),
+        .host_rdata   (syscpu_host_rdata),
+        .dbg_pc       (sys_dbg_pc),
+        .dbg_a        (sys_dbg_a)
+    );
+
+    logic module_id_mode;
+    assign led_yellow     = ~sys_p2_out[0];
+    assign led_green      = ~sys_p2_out[1];
+    assign led_red        = ~sys_p2_out[2];
+    assign module_id_mode = ~sys_p2_out[6];
+    assign syscpu_int3    = ~sys_p2_out[7];
+
+    // -------------------------------------------------------------------------
+    // Sound Subsystem: On-board i8042 (0x82A0-0x82A3) + Stereo Slot 0 (0x8080-0x80BF)
+    // -------------------------------------------------------------------------
+    mindset_sound sound (
+        .clk            (clk_sys),
+        .reset          (cpu_reset),
+        .ce_6m          (ce_6m),
+        .stereo_en      (stereo_en),
+        .module_id_mode (module_id_mode),
+        .rom_wr         (sndcpu_rom_wr),
+        .rom_addr       (ioctl_addr[10:0]),
+        .rom_wdata      (ioctl_dout),
+        .onboard_rd     (snd_ob_rd),
+        .onboard_wr     (snd_ob_wr),
+        .onboard_a0     (io_bus_addr[1]),
+        .onboard_wdata  (io_bus_wdata[7:0]),
+        .onboard_rdata  (snd_ob_rdata),
+        .slot0_rd       (snd_slot0_rd),
+        .slot0_wr       (snd_slot0_wr),
+        .slot0_a0       (io_bus_addr[1]),
+        .slot0_wdata    (io_bus_wdata[7:0]),
+        .slot0_rdata    (snd_slot0_rdata),
+        .audio_l        (audio_l),
+        .audio_r        (audio_r)
+    );
+
+    // -------------------------------------------------------------------------
+    // IBM PC Hardware I/O Trap (0x0000-0x7FFF, 0x8040 DMA1 FIFO, 0x8048 IRQ clr)
+    // -------------------------------------------------------------------------
+    mindset_iotrap iotrap (
+        .clk         (clk_sys),
+        .reset       (cpu_reset),
+        .trap_access (trap_access_stb),
+        .trap_wr_en  (io_bus_wr_en),
+        .trap_addr   ({io_bus_addr[14:1], (io_bus_bytesel == 2'b10)}),
+        .trap_wdata  (io_bus_wdata),
+        .dma_rd      (trap_dma_rd_stb),
+        .dma_rdata   (trap_dma_rdata),
+        .irq_clr     (trap_clr_stb),
+        .trap_drq    (trap_drq),
+        .trap_int    (trap_int)
+    );
+
+    // -------------------------------------------------------------------------
+    // Intel i8272A Floppy Disk Controller (0x8050 - 0x8062, Dual 360 KB Drives)
+    // -------------------------------------------------------------------------
+    logic [1:0] fdc_drive_led;
+
+    i8272_fdc fdc (
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .ctrl_wr      (fdc_ctrl_wr_stb),
+        .dma_rd       (fdc_dma_rd_stb),
+        .dma_wr       (fdc_dma_wr_stb),
+        .dma_cnt_wr   (fdc_dma_cnt_wr_stb),
+        .irq_clr      (fdc_irq_clr_stb),
+        .fifo_rd      (fdc_fifo_rd_stb),
+        .fifo_wr      (fdc_fifo_wr_stb),
+        .host_wdata   (io_bus_wdata),
+        .msr_rdata    (fdc_msr_rdata),
+        .fifo_rdata   (fdc_fifo_rdata),
+        .dma_rdata    (fdc_dma_rdata),
+        .fdc_int      (fdc_int),
+        .fdc_drq      (fdc_drq),
+        .drive_led    (fdc_drive_led),
+        .img_mounted  (img_mounted),
+        .img_readonly (img_readonly),
+        .img_size     (img_size),
+        .sd_lba0      (sd_lba0),
+        .sd_lba1      (sd_lba1),
+        .sd_rd        (sd_rd),
+        .sd_wr        (sd_wr),
+        .sd_ack       (sd_ack),
+        .sd_buff_addr (sd_buff_addr),
+        .sd_buff_dout (sd_buff_dout),
+        .sd_buff_din0 (sd_buff_din0),
+        .sd_buff_din1 (sd_buff_din1),
+        .sd_buff_wr   (sd_buff_wr)
+    );
+
+    assign led_fdd0 = fdc_drive_led[0];
+    assign led_fdd1 = fdc_drive_led[1];
+
+    // -------------------------------------------------------------------------
+    // Optional Slot 1 RS-232 Serial Module (INS8250, 0x80C0 - 0x80FF, ID 0x73)
+    // -------------------------------------------------------------------------
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic rs232_uart_irq;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    mindset_rs232 rs232 (
+        .clk            (clk_sys),
+        .reset          (cpu_reset),
+        .ce_6m          (ce_6m),
+        .rs232_en       (rs232_en),
+        .module_id_mode (module_id_mode),
+        .host_rd        (rs232_host_rd),
+        .host_wr        (rs232_host_wr),
+        .reg_addr       (io_bus_addr[3:1]),
+        .host_wdata     (io_bus_wdata[7:0]),
+        .host_rdata     (rs232_host_rdata),
+        .uart_rxd       (uart_rxd),
+        .uart_txd       (uart_txd),
+        .uart_cts       (uart_cts),
+        .uart_rts       (uart_rts),
+        .uart_dsr       (uart_dsr),
+        .uart_dtr       (uart_dtr),
+        .uart_irq       (rs232_uart_irq)
+    );
+
+endmodule

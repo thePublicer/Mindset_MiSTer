@@ -1,0 +1,78 @@
+SIM := verilator
+TOPLEVEL_LANG := verilog
+ROOT_DIR := $(abspath ..)
+RTL_DIR := $(ROOT_DIR)/rtl
+S80X86_DIR := $(RTL_DIR)/s80x86
+
+VERILOG_SOURCES := \
+	$(S80X86_DIR)/config.v \
+	$(S80X86_DIR)/MicrocodeTypes.sv \
+	$(S80X86_DIR)/RegisterEnum.sv \
+	$(S80X86_DIR)/FlagsEnum.sv \
+	$(S80X86_DIR)/Instruction.sv \
+	$(S80X86_DIR)/InstructionDefinitions.sv \
+	$(S80X86_DIR)/alu/aaa.sv \
+	$(S80X86_DIR)/alu/aas.sv \
+	$(S80X86_DIR)/alu/adc.sv \
+	$(S80X86_DIR)/alu/add.sv \
+	$(S80X86_DIR)/alu/and.sv \
+	$(S80X86_DIR)/alu/bound.sv \
+	$(S80X86_DIR)/alu/daa.sv \
+	$(S80X86_DIR)/alu/das.sv \
+	$(S80X86_DIR)/alu/enter.sv \
+	$(S80X86_DIR)/alu/extend.sv \
+	$(S80X86_DIR)/alu/flags.sv \
+	$(S80X86_DIR)/alu/mul.sv \
+	$(S80X86_DIR)/alu/not.sv \
+	$(S80X86_DIR)/alu/or.sv \
+	$(S80X86_DIR)/alu/rcl.sv \
+	$(S80X86_DIR)/alu/rcr.sv \
+	$(S80X86_DIR)/alu/rol.sv \
+	$(S80X86_DIR)/alu/ror.sv \
+	$(S80X86_DIR)/alu/sar.sv \
+	$(S80X86_DIR)/alu/shift_flags.sv \
+	$(S80X86_DIR)/alu/shl.sv \
+	$(S80X86_DIR)/alu/shr.sv \
+	$(S80X86_DIR)/alu/sub.sv \
+	$(S80X86_DIR)/alu/xor.sv \
+	$(S80X86_DIR)/alu/ALU.sv \
+	$(S80X86_DIR)/InsnDecoder.sv \
+	$(S80X86_DIR)/Microcode.sv \
+	$(S80X86_DIR)/CSIPSync.sv \
+	$(S80X86_DIR)/Divider.sv \
+	$(S80X86_DIR)/Fifo.sv \
+	$(S80X86_DIR)/Flags.sv \
+	$(S80X86_DIR)/ImmediateReader.sv \
+	$(S80X86_DIR)/IP.sv \
+	$(S80X86_DIR)/JumpTest.sv \
+	$(S80X86_DIR)/LoadStore.sv \
+	$(S80X86_DIR)/LoopCounter.sv \
+	$(S80X86_DIR)/ModRMDecode.sv \
+	$(S80X86_DIR)/PosedgeToPulse.sv \
+	$(S80X86_DIR)/Prefetch.sv \
+	$(S80X86_DIR)/RegisterFile.sv \
+	$(S80X86_DIR)/SegmentOverride.sv \
+	$(S80X86_DIR)/SegmentRegisterFile.sv \
+	$(S80X86_DIR)/TempReg.sv \
+	$(S80X86_DIR)/MemArbiter.sv \
+	$(S80X86_DIR)/Core.sv \
+	$(RTL_DIR)/mindset_clocks.sv \
+	$(RTL_DIR)/i80186_pcb.sv \
+	$(RTL_DIR)/mindset_vdp.sv \
+	$(RTL_DIR)/mindset_gcp.sv \
+	$(RTL_DIR)/mcs48_upi41.sv \
+	$(RTL_DIR)/mindset_kbd.sv \
+	$(RTL_DIR)/mindset_sound.sv \
+	$(RTL_DIR)/mindset_iotrap.sv \
+	$(RTL_DIR)/i8272_fdc.sv \
+	$(RTL_DIR)/mindset_rs232.sv \
+	$(RTL_DIR)/mindset_top.sv
+
+TOPLEVEL := mindset_top
+MODULE := test_cpu_smoke
+EXTRA_ARGS := -Wall -Wno-GENUNNAMED -DMICROCODE_ROM_PATH=\"$(S80X86_DIR)\" -I$(S80X86_DIR) -I$(S80X86_DIR)/alu -I$(RTL_DIR)
+SIM_BUILD := $(CURDIR)/tests/sim_build_cpu
+COCOTB_RESULTS_FILE := $(CURDIR)/tests/results_cpu.xml
+export PYTHONPATH := $(CURDIR)/tests:$(PYTHONPATH)
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

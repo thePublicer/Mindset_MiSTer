@@ -1,0 +1,303 @@
+"""Cocotb unit tests for Mindset Intel i8272A Floppy Disk Controller (rtl/i8272_fdc.sv)."""
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import RisingEdge
+
+
+async def reset_fdc(dut):
+    dut.reset.value = 1
+    dut.ctrl_wr.value = 0
+    dut.dma_rd.value = 0
+    dut.dma_wr.value = 0
+    dut.dma_cnt_wr.value = 0
+    dut.irq_clr.value = 0
+    dut.fifo_rd.value = 0
+    dut.fifo_wr.value = 0
+    dut.host_wdata.value = 0
+    dut.img_mounted.value = 0
+    dut.img_readonly.value = 0
+    dut.img_size.value = 0
+    dut.sd_ack.value = 0
+    dut.sd_buff_addr.value = 0
+    dut.sd_buff_dout.value = 0
+    dut.sd_buff_wr.value = 0
+    for _ in range(4):
+        await RisingEdge(dut.clk)
+    dut.reset.value = 0
+    await RisingEdge(dut.clk)
+
+
+async def mount_disk(dut, drive: int, size_bytes: int, readonly: bool = False):
+    dut.img_size.value = size_bytes
+    dut.img_readonly.value = 1 if readonly else 0
+    dut.img_mounted.value = 1 << drive
+    await RisingEdge(dut.clk)
+    dut.img_mounted.value = 0
+    await RisingEdge(dut.clk)
+
+
+async def write_ctrl(dut, val: int):
+    dut.host_wdata.value = val
+    dut.ctrl_wr.value = 1
+    await RisingEdge(dut.clk)
+    dut.ctrl_wr.value = 0
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+
+
+async def write_dma_cnt(dut, val: int):
+    dut.host_wdata.value = val
+    dut.dma_cnt_wr.value = 1
+    await RisingEdge(dut.clk)
+    dut.dma_cnt_wr.value = 0
+
+
+async def clear_irq(dut):
+    dut.irq_clr.value = 1
+    await RisingEdge(dut.clk)
+    dut.irq_clr.value = 0
+    await RisingEdge(dut.clk)
+
+
+async def send_cmd(dut, cmd_bytes: list[int]):
+    for b in cmd_bytes:
+        for _ in range(50):
+            msr = int(dut.msr_rdata.value)
+            if (msr & 0xC0) == 0x80:  # RQM=1, DIO=0
+                break
+            await RisingEdge(dut.clk)
+        else:
+            raise AssertionError(f"Timeout waiting for RQM=1 DIO=0, MSR=0x{int(dut.msr_rdata.value):02X}")
+        dut.host_wdata.value = b
+        dut.fifo_wr.value = 1
+        await RisingEdge(dut.clk)
+        dut.fifo_wr.value = 0
+        await RisingEdge(dut.clk)
+
+
+async def read_result(dut, count: int) -> list[int]:
+    out = []
+    for _ in range(count):
+        for _ in range(50):
+            msr = int(dut.msr_rdata.value)
+            if (msr & 0xC0) == 0xC0:  # RQM=1, DIO=1
+                break
+            await RisingEdge(dut.clk)
+        else:
+            raise AssertionError(f"Timeout waiting for result byte, MSR=0x{int(dut.msr_rdata.value):02X}")
+        val = int(dut.fifo_rdata.value)
+        dut.fifo_rd.value = 1
+        await RisingEdge(dut.clk)
+        dut.fifo_rd.value = 0
+        await RisingEdge(dut.clk)
+        out.append(val)
+    return out
+
+
+async def service_sd_once(dut, disks: list[bytearray]):
+    """Check if sd_rd or sd_wr is asserted and perform 1 full 512-byte sector handshake."""
+    rd = int(dut.sd_rd.value)
+    wr = int(dut.sd_wr.value)
+    if rd == 0 and wr == 0:
+        return False
+
+    drv = 0 if ((rd | wr) & 1) else 1
+    is_wr = bool(wr & (1 << drv))
+    lba = int(dut.sd_lba0.value) if drv == 0 else int(dut.sd_lba1.value)
+    base = lba * 512
+    img = disks[drv]
+
+    dut.sd_ack.value = 1 << drv
+    await RisingEdge(dut.clk)
+
+    if not is_wr:
+        for i in range(512):
+            dut.sd_buff_addr.value = i
+            dut.sd_buff_dout.value = img[base + i] if (base + i) < len(img) else 0
+            dut.sd_buff_wr.value = 1
+            await RisingEdge(dut.clk)
+        dut.sd_buff_wr.value = 0
+    else:
+        for i in range(512):
+            dut.sd_buff_addr.value = i
+            await RisingEdge(dut.clk)
+            await RisingEdge(dut.clk)
+            val = int(dut.sd_buff_din0.value) if drv == 0 else int(dut.sd_buff_din1.value)
+            if (base + i) < len(img):
+                img[base + i] = val
+
+    dut.sd_ack.value = 0
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    return True
+
+
+@cocotb.test()
+async def test_fdc_reset_seek_recal_and_status(dut):
+    """Verify 0x8050 control/reset, 4-drive SENSE INT, SEEK, RECALIBRATE, SENSE DRV, READ ID."""
+    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    await reset_fdc(dut)
+    await mount_disk(dut, drive=0, size_bytes=368640, readonly=False)
+
+    # Toggle software reset + motor A on (0x06) -> motor A LED on & 4 reset IRQs queued
+    await write_ctrl(dut, 0x06)
+    assert int(dut.drive_led.value) == 0b01
+    assert int(dut.fdc_int.value) == 1
+
+    # Drain all 4 reset interrupts via SENSE INTERRUPT STATUS (0x08)
+    for d in range(4):
+        await send_cmd(dut, [0x08])
+        res = await read_result(dut, 2)
+        assert res == [0xC0 | d, 0x00], f"Reset sense drv {d}: got {res}"
+
+    # 5th SENSE INTERRUPT STATUS must return 0x80 (Invalid)
+    await send_cmd(dut, [0x08])
+    assert await read_result(dut, 1) == [0x80]
+
+    # Clear latched fdc_int via 0x805C
+    await clear_irq(dut)
+    assert int(dut.fdc_int.value) == 0
+
+    # SEEK drive 0 to cylinder 12
+    await send_cmd(dut, [0x0F, 0x00, 12])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    assert int(dut.fdc_int.value) == 1
+    await send_cmd(dut, [0x08])
+    assert await read_result(dut, 2) == [0x20, 12]
+    await clear_irq(dut)
+
+    # SENSE DRIVE STATUS (0x04) at cyl 12: TRK0=0, TWO_SIDE=1, RDY=1 -> 0x28
+    await send_cmd(dut, [0x04, 0x00])
+    assert await read_result(dut, 1) == [0x28]
+
+    # READ ID (0x0A) at cyl 12, head 1
+    await send_cmd(dut, [0x0A, 0x04])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    assert int(dut.fdc_int.value) == 1
+    res = await read_result(dut, 7)
+    assert res == [0x04, 0x00, 0x00, 12, 1, 1, 2], f"READ ID got {res}"
+    await clear_irq(dut)
+
+    # RECALIBRATE drive 0 -> back to cyl 0, TRK0=1 (ST3=0x38)
+    await send_cmd(dut, [0x07, 0x00])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    assert int(dut.fdc_int.value) == 1
+    await send_cmd(dut, [0x08])
+    assert await read_result(dut, 2) == [0x20, 0x00]
+    await send_cmd(dut, [0x04, 0x00])
+    assert await read_result(dut, 1) == [0x38]
+
+
+@cocotb.test()
+async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
+    """Verify MT multi-sector DMA read across head 0->1, DMA write commit, WP error, unmounted error."""
+    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    await reset_fdc(dut)
+
+    # Build 360 KB (40x2x9) disk 0 with unique pattern per LBA
+    disk0 = bytearray(368640)
+    for lba in range(720):
+        for b in range(512):
+            disk0[lba * 512 + b] = ((lba * 37) + b) & 0xFF
+    disk1 = bytearray(368640)
+    disks = [disk0, disk1]
+
+    await mount_disk(dut, drive=0, size_bytes=368640, readonly=False)
+    await mount_disk(dut, drive=1, size_bytes=368640, readonly=True)
+
+    # 1. SEEK drive 0 to cyl 1 and read 2 sectors with MT=1 starting at (C=1, H=0, R=9):
+    #    Sector 1 -> C=1, H=0, R=9 (LBA = ((1*2+0)*9) + 8 = 26)
+    #    Sector 2 -> C=1, H=1, R=1 (LBA = ((1*2+1)*9) + 0 = 27)
+    await send_cmd(dut, [0x0F, 0x00, 1])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    await send_cmd(dut, [0x08])
+    await read_result(dut, 2)
+    await clear_irq(dut)
+
+    await write_dma_cnt(dut, 1023)  # 1024 bytes -> TC on last byte
+    await send_cmd(dut, [0xC6, 0x00, 1, 0, 9, 2, 9, 0x2A, 0xFF])  # MT=1, MFM=1, READ DATA
+
+    received = bytearray()
+    for _ in range(6000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            val = int(dut.dma_rdata.value)
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+            await RisingEdge(dut.clk)
+            received.append(val)
+            if len(received) == 1024:
+                break
+        else:
+            await RisingEdge(dut.clk)
+
+    assert len(received) == 1024, f"Only received {len(received)} bytes"
+    expected_bytes = disk0[26 * 512 : 28 * 512]
+    assert received == expected_bytes, "Multi-track DMA read data mismatch!"
+
+    for _ in range(20):
+        await RisingEdge(dut.clk)
+        if int(dut.fdc_int.value):
+            break
+    assert int(dut.fdc_int.value) == 1
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 1, 1, 2, 2], f"Expected normal MT result [0,0,0,1,1,2,2], got {res}"
+    await clear_irq(dut)
+
+    # 2. RECALIBRATE drive 0 and DMA WRITE 1 sector at C=0, H=0, R=1 (LBA 0)
+    await send_cmd(dut, [0x07, 0x00])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    await send_cmd(dut, [0x08])
+    await read_result(dut, 2)
+    await clear_irq(dut)
+
+    write_payload = bytes(((i * 13 + 0x5A) & 0xFF) for i in range(512))
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x45, 0x00, 0, 0, 1, 2, 9, 0x2A, 0xFF])  # MFM WRITE DATA
+
+    sent = 0
+    for _ in range(4000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value) and sent < 512:
+            dut.host_wdata.value = write_payload[sent]
+            dut.dma_wr.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_wr.value = 0
+            await RisingEdge(dut.clk)
+            sent += 1
+        else:
+            await RisingEdge(dut.clk)
+        if sent == 512 and int(dut.fdc_int.value):
+            break
+
+    assert sent == 512
+    assert int(dut.fdc_int.value) == 1
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 0, 0, 2, 2], f"WRITE result got {res}"
+    assert bytes(disk0[0:512]) == write_payload, "Committed SD sector 0 mismatch!"
+    await clear_irq(dut)
+
+    # 3. Attempt WRITE on write-protected Drive 1 -> ST1[1] = NW (0x02)
+    await send_cmd(dut, [0x45, 0x01, 0, 0, 1, 2, 9, 0x2A, 0xFF])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    assert int(dut.fdc_int.value) == 1
+    res = await read_result(dut, 7)
+    assert res[0] == 0x41 and res[1] == 0x02, f"Expected WP error [0x41, 0x02, ...], got {res}"
+    await clear_irq(dut)
+
+    # 4. Unmount Drive 1 and attempt READ -> ST1 = 0x05 (ND | MA)
+    await mount_disk(dut, drive=1, size_bytes=0, readonly=False)
+    await send_cmd(dut, [0x46, 0x01, 0, 0, 1, 2, 9, 0x2A, 0xFF])
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    assert int(dut.fdc_int.value) == 1
+    res = await read_result(dut, 7)
+    assert res[0] == 0x41 and res[1] == 0x05, f"Expected unmounted error [0x41, 0x05, ...], got {res}"

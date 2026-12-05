@@ -1,49 +1,80 @@
-# Template core for MiSTer
+# 1984 Mindset Personal Computer for MiSTer FPGA
 
-## General description
-This core contains the latest version of framework and will be updated when framework is updated. There will be no releases. This core is only for developers. Besides the framework, core demonstrates the basic usage. New or ported cores should use it as a template.
+MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom VDP/GCP graphics hardware + MCS-48/UPI-41 auxiliary microcontrollers + Intel `i8272A` floppy controller + IBM PC I/O trap + optional Stereo Sound & RS-232 modules), referencing MAME's `src/mame/misc/mindset.cpp` driver.
 
-It's highly recommended to follow the notes to keep it standardized for easier maintenance and collaboration with other developers.
+## Hardware Architecture
 
-## Source structure
+- **Main CPU**: [`s80x86`](rtl/s80x86/README.md) Intel 80186-ISA SystemVerilog CPU core (full 80186 ISA including exceptions, traps, hardware errata, and undocumented `SETALC`)
+- **Integrated 80186 Peripheral Control Block** (`rtl/i80186_pcb.sv`): Relocatable PCB (`RELREG`), Programmable Interrupt Controller (Timers, DMA0/1, `INT0`–`INT3`), 3× 16-bit Timers (`1.5 MHz`), 2-channel bus-master DMA (`Mem`/`IO`, 8/16-bit aligned & unaligned), Chip-Selects
+- **Custom Graphics Hardware**:
+  - **Video Display Processor (VDP)** (`rtl/mindset_vdp.sv`, `0x8320–0x8323`): 16×9-bit RGB palette, all native 200/400-line & IBM-layout (`0x2000`-interleaved) bitmap modes, bank switching, progressive `752×480 @ 59.94 Hz` (640×400 active window), VBlank (`INT1`) & scanline (`INT2`) interrupts
+  - **Graphics Co-Processor / Blitter (GCP)** (`rtl/mindset_gcp.sv`, `0x8300–0x8301`): Bus-master mailbox/descriptor blitter supporting Pattern Fill, Fast Word Copy, and General Bit-Shifted ROP Blit (8 ROPs, read/write masks, 1/2/4/8 bpp transparency)
+- **Auxiliary Microcontrollers** (`rtl/mcs48_upi41.sv`, exact 15-clock machine cycles):
+  - **System MCU** (`i8042`, `0x8280–0x8283`, `7.159 MHz`): Front-panel LEDs, Module ID mode (`P2[6]`), `INT3` (`P2[7]`), Keyboard serial RX (`T0`), FDC IRQ sense (`T1`)
+  - **On-board Sound MCU** (`i8042`, `0x82A0–0x82A3`, `6.000 MHz`) + **Optional Stereo Sound Module** (`rtl/mindset_sound.sv`, Slot 0 `0x8080–0x80BF`, ID `0x13`): Dual signed 16-bit multiplying DACs
+  - **Keyboard / Mouse / Joystick MCU** (`i8749`, `rtl/mindset_kbd.sv`, `6.000 MHz`): Full 11×9 PS/2 keyboard matrix, nibble-latched PS/2 mouse deltas/buttons, and MiSTer joystick mapping
+- **Storage & Expansion**:
+  - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VDNUM=2`, `BLKSZ=2`), auto-detecting 160/180/320/360/720 KB & 1.2/1.44 MB raw `.IMG`/`.DSK` images
+  - **IBM PC Hardware I/O Trap** (`rtl/mindset_iotrap.sv`, `0x0000–0x7FFF`, `0x8040` DMA1 FIFO, `0x8048` IRQ clear)
+  - **Optional RS-232 Serial Module** (`rtl/mindset_rs232.sv`, Slot 1 `0x80C0–0x80FF`, ID `0x73`/`0xF3`): INS8250-compatible UART wired to MiSTer `UART_*`
+- **Clocks** (`rtl/mindset_clocks.sv`): Single `28.636363 MHz` (`315/11 MHz` exact integer-N PLL) master clock with exact clock enables (`14.318 MHz`, `7.159 MHz`, `6.000 MHz`, `8.000 MHz`)
+- **On-Chip Memory Map** (~67% DE10-Nano M10K BRAM, zero SDRAM required):
+  - `0x00000–0x3FFFF`: 256 KB System RAM
+  - `0xB8000–0xBFFFF`: 32 KB Dual-Port Video RAM
+  - `0xF8000–0xFFFFF`: 32 KB BIOS ROM
 
-### Legend:
-* `<core_name>` - you have to use the same name where you see this in this manual. Basically it's your core name.
+## ROM Setup (`boot.rom`)
 
-### Standard MiSTer core should have following folders:
-* `sys` - the framework. Basically it's prohibited to change any files in this folder. Framework updates may erase any customization in this folder. All MiSTer cores have to include sys folder as is from this core.
-* `rtl` - the actual source of core. It's up to the developer how to organize the inner structure of this folder. Exception is pll folder/files (see below).
-* `releases` - the folder where rbf files should be placed. format of each rbf is: <core_name>_YYYYMMDD.rbf (YYYYMMDD is date code of release).
+Place a concatenated **38 KB** `boot.rom` in `/media/fat/games/Mindset/boot.rom` built from the MAME `mindset` ROM set:
 
-### Other standard files:
-* `<core_name>.qpf`- quartus project file. Copy it as is and then modify the line `PROJECT_REVISION = "<core_name>"` according to your core name.
-* `<core_name>.qsf` - quartus settings file. In most cases you don't need to modify anything inside (although you may wont to adjust some settings in quartus - this is fine, but keep changes minimal). You also need to watch this file before you make a commit. Quartus in some conditions may "spit" all settings from different files into this file so it will become large. If you see this, then simply revert it to original file.
-* `<core_name>.srf` - optional file to disable some warnings which are safe to disable and make message list more clean, so you will have less chance to miss some important warnings. You are free to modify it.
-* `<core_name>.sdc` - optional file for constraints in case if core require some special constraints. You are free to modify it.
-* `<core_name>.sv` - glue logic between framework and core. This is where you adapt core specific signals to framework.
-* `files.qip` - list of all core files. You need to edit it manually to add/remove files. Quartus will use this file but can't edit it. If you add files in Quartus IDE, then they will be added to `<core_name>.qsf` which is recommended manually move them to `files.qip`.
-* `clean.bat` - windows batch file to clean the whole project from temporary files. In most cases you don't need to modify it.
-* `.gitignore` - list of files should be ignored by git, so temporary files wont be included in commits.
-* `jtag.cdf` - it will be produced when you compile the core. By clicking it in Quartus IDE, you will launch programmer where you can send the core to MiSTer over USB blaster cable (see manual for DE10-nano how to connect it). This file normally is not present on cleaned project and not included in commits.
+| Offset | Size | ROM | MAME Filename | CRC32 |
+| --- | --- | --- | --- | --- |
+| `0x0000–0x7FFF` | 32 KB | Main BIOS (interleaved) | `1.7_lo.u60` (even) + `1.7_hi.u59` (odd) | `00474dc1` / `1434af10` |
+| `0x8000–0x87FF` | 2 KB | System `i8042` MCU | `253002-001.u17` | `69da82c9` |
+| `0x8800–0x8FFF` | 2 KB | Sound `i8042` MCU | `253006-001.u16` | `7bea5edd` |
+| `0x9000–0x97FF` | 2 KB | Keyboard `i8749` MCU | `kbd_v3.0.bin` | `1c6aa433` |
 
-### PLL:
-Framework implies use of at least one PLL in the core. Framework doesn't contain this PLL but requires it to be placed in `rtl` folder, so `pll` folder and `pll.v`, `pll.qip` files must be present, however PLL settings are up to the core.
+Quick Python snippet to create `boot.rom`:
+```bash
+python3 -c '
+lo = open("1.7_lo.u60", "rb").read()
+hi = open("1.7_hi.u59", "rb").read()
+bios = bytes(b for pair in zip(lo, hi) for b in pair)
+out = bios + open("253002-001.u17", "rb").read() + open("253006-001.u16", "rb").read() + open("kbd_v3.0.bin", "rb").read()
+assert len(out) == 0x9800
+open("boot.rom", "wb").write(out)
+'
+```
 
-### Verilog Macros
+## MiSTer OSD Options
 
-The following macros can be defined and will affect the framework features:
+- **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
+- **Hardware**: Stereo Sound Module (Enabled/Disabled), RS-232 Serial Module (Enabled/Disabled)
+- **Audio & Video**: Aspect ratio (Original 4:3, Full Screen, Custom), Integer Scaling (`video_freak`), Scanlines (None/25%/50%/75%), Stereo Mix (None/25%/50%/100%), Gamma Correction (`video_mixer`)
 
-Macro                    |   Effect
--------------------------|---------------------------------
-MISTER_DEBUG_NOHDMI      | Disable HDMI-related modules. Speeds up compilation but only analogue/direct video is available
-MISTER_DUAL_SDRAM        | Changes configuration of FPGA pins to work with dual SDRAM I/O boards
-MISTER_FB                | Allows to use framebuffer from the core
-MISTER_SMALL_VBUF        | Sets a smaller video buffer for the ASCAL
-MISTER_DOWNSCALE_NN      | Ascal's downscale mode
-MISTER_DISABLE_ADAPTIVE  | Disables adaptive scan lines
-MISTER_FB_PALETTE        | Framebuffer palette
+## Simulation & Verification (Linux)
 
+Requires `verilator`, `cocotb<2`, `pytest`, `libpng-dev`, and Python `Pillow`:
 
-# Quartus version
-Cores must be developed in **Quartus v17.0.x**. It's recommended to have updates, so it will be **v17.0.2**. Newer versions won't give any benefits to FPGA used in MiSTer, however they will introduce incompatibilities in project settings and it will make harder to maintain the core and collaborate with others. **So please stick to good old 17.0.x version.** You may use either Lite or Standard license.
+```bash
+# Lint all RTL with Verilator (-Wall)
+make -C sim lint
 
+# Build headless Verilator C++ simulator (supports ROMs, floppies, PNG screenshots, VCD traces)
+make -C sim sim
+
+# Run full verification suite (lint + clocks + 80186 PCB + VDP + GCP + MCS-48/UPI-41 + Sound + Kbd + FDC + RS-232 + CPU + PNG frames)
+make -C sim test
+```
+
+Running the C++ simulator directly with real Mindset ROMs and a boot floppy:
+```bash
+./sim/build/Vmindset_top \
+  --bios boot.rom \
+  --floppy-a dos.img \
+  --frames 60 --screenshot frame.png
+```
+
+## Quartus Build (DE10-Nano)
+
+Open `Mindset.qpf` in **Intel Quartus Prime 17.0.2** (standard MiSTer build toolchain) and compile to generate `output_files/Mindset.rbf`.
