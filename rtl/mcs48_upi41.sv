@@ -75,7 +75,7 @@ module mcs48_upi41 #(
     // -------------------------------------------------------------------------
     // 128-Byte Internal Data RAM (Register banks 0/1, 8-level stack, scratchpad)
     // -------------------------------------------------------------------------
-    logic [7:0] ram [0:127];
+    logic [7:0] ram [0:127] /* verilator public */;
 
     // -------------------------------------------------------------------------
     // Machine-Cycle Divider (15 `ce` pulses per machine cycle)

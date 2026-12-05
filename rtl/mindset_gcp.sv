@@ -354,8 +354,11 @@ module mindset_gcp (
     end
 
     // I/O trigger & Main GCP FSM sequential logic
+    // Hold io_ack low for the duration of a write-triggered blit (matching real
+    // Mindset GCP bus-master takeover & MAME synchronous gcp_w()) so back-to-back
+    // blits can never be dropped or race ahead of 0xBFD74 / packet memory.
     logic io_fire;
-    assign io_fire  = io_access && !io_ack;
+    assign io_fire  = io_access && !io_ack && (state == ST_IDLE);
     assign io_rdata = 16'h0000;
 
     always_ff @(posedge clk or posedge reset) begin
@@ -397,12 +400,15 @@ module mindset_gcp (
             dst_do_sft  <= 5'd0;
             done_status <= 16'h0000;
         end else begin
-            io_ack <= io_fire;
+            io_ack <= 1'b0;
 
             case (state)
                 ST_IDLE: begin
-                    if (io_fire && io_wr_en) begin
-                        state <= ST_HDR_MODE;
+                    if (io_fire) begin
+                        if (io_wr_en)
+                            state <= ST_HDR_MODE;
+                        else
+                            io_ack <= 1'b1;
                     end
                 end
 
@@ -632,7 +638,8 @@ module mindset_gcp (
 
                 ST_DONE_WR: begin
                     if (op_done) begin
-                        state <= ST_IDLE;
+                        io_ack <= 1'b1;
+                        state  <= ST_IDLE;
                     end
                 end
 

@@ -192,7 +192,7 @@ module i8272_fdc (
             intrq_prev <= intrq;
             if (irq_clr)
                 fdc_int <= 1'b0;
-            else if (!intrq_prev && intrq)
+            else if (sw_reset || (!intrq_prev && intrq))
                 fdc_int <= 1'b1;
         end
     end

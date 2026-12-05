@@ -146,8 +146,13 @@ public:
 
     bool quit_requested = false;
     bool reset_requested = false;
+    bool alt_reset_requested = false;
     bool screenshot_requested = false;
     bool audio_muted = false;
+
+    void inject_ps2_key(uint16_t code9, bool pressed) {
+        key_queue_.push_back({code9, pressed});
+    }
 
     ~SdlFrontend() { shutdown(); }
 
@@ -346,6 +351,9 @@ public:
                             break;
                         } else if (sc == SDL_SCANCODE_R) {
                             reset_requested = true;
+                            break;
+                        } else if (sc == SDL_SCANCODE_A) {
+                            alt_reset_requested = true;
                             break;
                         } else if (sc == SDL_SCANCODE_S) {
                             screenshot_requested = true;

@@ -26,6 +26,7 @@
 #include <png.h>
 #endif
 #include "Vmindset_top.h"
+#include "Vmindset_top__Syms.h"
 #include "verilated.h"
 #ifdef USE_TRACE
 #include "verilated_vcd_c.h"
@@ -202,6 +203,7 @@ int main(int argc, char **argv) {
     std::string snd_rom_path;
     std::string kbd_rom_path;
     std::string floppy_path[2];
+    std::string nvram_path;
     std::string screenshot_path;
     std::string trace_path;
     uint64_t max_cycles = 100000;
@@ -234,6 +236,8 @@ int main(int argc, char **argv) {
             floppy_path[0] = argv[++i];
         } else if (arg == "--floppy-b" && i + 1 < argc) {
             floppy_path[1] = argv[++i];
+        } else if (arg == "--nvram" && i + 1 < argc) {
+            nvram_path = argv[++i];
         } else if (arg == "--no-stereo") {
             stereo_en = false;
         } else if (arg == "--gui" || arg == "--sdl") {
@@ -262,7 +266,8 @@ int main(int argc, char **argv) {
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
-                      << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>] [--no-stereo]\n"
+                      << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>] [--nvram <128b.bin>]\n"
+                      << "                    [--no-stereo]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
                       << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io]\n"
@@ -270,9 +275,10 @@ int main(int argc, char **argv) {
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
                       << "  Right Ctrl      Release captured mouse (or Ctrl+Shift+G)\n"
+                      << "  Ctrl+Shift+A    Send Mindset Alt-Reset (Alt+F12) to exit System Config & boot Disk\n"
                       << "  Ctrl+Shift+F    Toggle fullscreen\n"
                       << "  Ctrl+Shift+M    Toggle audio mute\n"
-                      << "  Ctrl+Shift+R    Hard reset Mindset\n"
+                      << "  Ctrl+Shift+R    Hard reset Mindset (preserves System MCU NVRAM)\n"
                       << "  Ctrl+Shift+S    Save PNG screenshot (mindset_snap_NNNN.png)\n"
                       << "  Ctrl+Shift+Q    Quit simulator\n"
 #else
@@ -320,6 +326,7 @@ int main(int argc, char **argv) {
         if (!sdl.init(FRAME_W, FRAME_H, gui_scale, enable_audio, audio_rate, grab_mouse)) {
             return 1;
         }
+        std::printf("SDL2 GUI ready. On first boot (\"Power Fail\"), press Alt+F12 or Ctrl+Shift+A to save config and boot.\n");
     }
 #endif
 
@@ -415,6 +422,20 @@ int main(int argc, char **argv) {
     load_rom(2, snd_rom_data);
     load_rom(3, kbd_rom_data);
 
+    // Restore battery-backed System i8042 NVRAM if --nvram file already exists
+    if (!nvram_path.empty()) {
+        std::ifstream nf(nvram_path, std::ios::binary);
+        if (nf) {
+            uint8_t buf[128];
+            if (nf.read(reinterpret_cast<char *>(buf), 128)) {
+                for (int i = 0; i < 128; ++i) {
+                    top.mindset_top->syscpu->ram[i] = buf[i];
+                }
+                std::printf("Loaded 128-byte System MCU NVRAM: %s\n", nvram_path.c_str());
+            }
+        }
+    }
+
     // Release reset and mount any floppy images
     top.reset = 0;
     tick();
@@ -441,6 +462,7 @@ int main(int argc, char **argv) {
     uint16_t ps2_key_reg = 0;
     uint32_t ps2_mouse_reg = 0;
     int input_cooldown = 0;
+    int alt_reset_hold = 0;
 #endif
 
     // In --gui mode with neither --cycles nor --frames, run indefinitely until window closes
@@ -470,6 +492,19 @@ int main(int argc, char **argv) {
                     top.sd_ack = 0;
                     px = 0;
                     py = 0;
+                }
+                if (sdl.alt_reset_requested && alt_reset_hold == 0) {
+                    sdl.alt_reset_requested = false;
+                    // Press LAlt (0x011) + Reset/F12 (0x007), hold ~5 ms, then release
+                    sdl.inject_ps2_key(0x011, true);
+                    sdl.inject_ps2_key(0x007, true);
+                    alt_reset_hold = 40; // 40 * 4096 = ~164K clocks (~5.7 ms)
+                } else if (alt_reset_hold > 0) {
+                    alt_reset_hold--;
+                    if (alt_reset_hold == 0) {
+                        sdl.inject_ps2_key(0x007, false);
+                        sdl.inject_ps2_key(0x011, false);
+                    }
                 }
                 if (sdl.screenshot_requested) {
                     sdl.screenshot_requested = false;
@@ -627,6 +662,19 @@ int main(int argc, char **argv) {
         sdl.shutdown();
     }
 #endif
+
+    if (!nvram_path.empty()) {
+        uint8_t buf[128];
+        for (int i = 0; i < 128; ++i) {
+            buf[i] = top.mindset_top->syscpu->ram[i];
+        }
+        std::ofstream nf(nvram_path, std::ios::binary);
+        if (nf && nf.write(reinterpret_cast<const char *>(buf), 128)) {
+            std::printf("Saved 128-byte System MCU NVRAM: %s\n", nvram_path.c_str());
+        } else {
+            std::cerr << "Warning: failed saving NVRAM to " << nvram_path << "\n";
+        }
+    }
 
     if (!screenshot_path.empty()) {
         const auto &out_fb = have_frame ? completed_fb : fb;

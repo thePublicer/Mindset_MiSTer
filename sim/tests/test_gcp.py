@@ -176,16 +176,9 @@ async def reset_gcp(dut):
 
 
 async def run_gcp_blit(dut, mem: bytearray):
-    """Trigger GCP via 0x8300 write and serve its memory accesses until idle."""
-    # Trigger I/O write
+    """Trigger GCP via 0x8300 write and serve its memory accesses until synchronous io_ack."""
     dut.io_access.value = 1
     dut.io_wr_en.value = 1
-    await RisingEdge(dut.clk)
-    await ReadOnly()
-    assert int(dut.io_ack.value) == 1
-    await RisingEdge(dut.clk)
-    dut.io_access.value = 0
-    dut.io_wr_en.value = 0
 
     busy_mem = False
     for _ in range(20000):
@@ -207,11 +200,15 @@ async def run_gcp_blit(dut, mem: bytearray):
                 dut.mem_rdata.value = mem[addr] | (mem[(addr + 1) & 0xFFFFF] << 8)
             dut.mem_ack.value = 1
             busy_mem = True
-        else:
-            await ReadOnly()
-            if int(dut.busy.value) == 0:
-                await RisingEdge(dut.clk)
-                return
+
+        await ReadOnly()
+        if int(dut.io_ack.value) == 1:
+            assert int(dut.busy.value) == 0
+            await RisingEdge(dut.clk)
+            dut.io_access.value = 0
+            dut.io_wr_en.value = 0
+            await RisingEdge(dut.clk)
+            return
     raise AssertionError("GCP blit did not complete within cycle budget")
 
 
