@@ -65,7 +65,7 @@ async def host_read(dut, a0: int) -> int:
 @cocotb.test()
 async def test_alu_ram_stack_and_cycle_timing(dut):
     """Verify exact 15-clk machine cycles, ALU, DA A, banks, @Ri, DJNZ, MOVP/MOVP3, CALL/RET."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
     # Assemble MCS-48 test program at 0x000
     # 1. Exact timing probe: 3x NOP (3 mcycles) + MOV A,#0x45 (2) + OUTL P1,A (2) = 7 mcycles
@@ -146,7 +146,7 @@ async def test_alu_ram_stack_and_cycle_timing(dut):
 @cocotb.test()
 async def test_timer_and_counter_irq(dut):
     """Verify Timer /32 prescaler overflow IRQ (0x007), RETR, JTF, and T1 counter mode."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
     prog = {
         # Reset vector 0x000: JMP 0x10
@@ -213,7 +213,7 @@ async def test_timer_and_counter_irq(dut):
 @cocotb.test()
 async def test_upi41_host_slave_protocol(dut):
     """Verify UPI-41 host CMD/DATA writes, IBF IRQ (0x003), F1, MOV STS,A, OUT DBB,A, JOBF/JNIBF."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
     # Firmware:
     #   0x00: JMP 0x20

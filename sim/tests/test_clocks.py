@@ -15,7 +15,7 @@ async def test_exact_clock_enable_ratios(dut):
       - ce_6m     : 1320 / 6300 =  6.000000 MHz (22/105)
       - ce_fdc    : 1760 / 6300 =  8.000000 MHz (88/315)
     """
-    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     dut.reset.value = 1
     for _ in range(4):

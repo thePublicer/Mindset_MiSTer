@@ -1,5 +1,6 @@
 # Common cross-platform settings for Mindset cocotb/Verilator testbenches
 # Supports Linux, macOS (Homebrew Intel & Apple Silicon), and Windows (MSYS2 UCRT64/MINGW64)
+# Compatible with both cocotb 1.9.x (Verilator 5.020+) and cocotb 2.x (Verilator 5.036+).
 
 SIM ?= verilator
 TOPLEVEL_LANG := verilog
@@ -26,7 +27,10 @@ S80X86_DIR := $(RTL_DIR)/s80x86
 
 export PYTHONPATH := $(TESTS_DIR_PY)$(if $(PYTHONPATH),$(PATHSEP)$(PYTHONPATH))
 
-COCOTB_MAKEFILES := $(shell $(PYTHON) -c "import cocotb.config; print(cocotb.config.makefiles_dir)")
+# cocotb 2.x uses COCOTB_TEST_MODULES; cocotb 1.9.x uses MODULE (lazy = expands after MODULE is set)
+COCOTB_TEST_MODULES = $(MODULE)
+
+COCOTB_MAKEFILES := $(shell $(PYTHON) -c "import importlib.util as u, importlib as i; m = i.import_module('cocotb_tools.config' if u.find_spec('cocotb_tools') else 'cocotb.config'); print(m.makefiles_dir)")
 ifeq ($(IS_WINDOWS),1)
   COCOTB_MAKEFILES := $(shell cygpath -u "$(COCOTB_MAKEFILES)")
 endif

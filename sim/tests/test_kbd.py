@@ -50,7 +50,7 @@ async def send_ps2_mouse(dut, dx: int, dy: int, btn_l: bool = False, btn_r: bool
 @cocotb.test()
 async def test_kbd_matrix_caps_joystick_and_mouse(dut):
     """Verify i8749 scans PS/2 key ('A'), CapsLock on T1, Joystick, and Mouse nibbles with read-clear."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
     # i8749 test firmware:
     #   Repeatedly checks 4 conditions; if ALL 4 match expected inputs, pulls kbd_tx (P2[6]) LOW!

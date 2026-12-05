@@ -45,7 +45,7 @@ async def reset_and_load(dut, rom_bytes: dict[int, int]):
 @cocotb.test()
 async def test_sound_mono_stereo_and_module_id(dut):
     """Verify Slot 0 ID 0x13, on-board & stereo i8042 DACs, and mono fallback."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
     # Simple 8042 sound firmware shared by both on-board and stereo MCUs:
     #   Loop polling JNIBF:

@@ -218,7 +218,7 @@ async def run_gcp_blit(dut, mem: bytearray):
 @cocotb.test()
 async def test_gcp_pattern_fill_fast_copy_and_noop(dut):
     """Verify pattern fill, multi-row fast copy, and unsupported global_mode completion flag."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_gcp(dut)
 
     # 1) Unsupported global_mode (0x0099): no-op, must still set 0xBFD74 |= 0x0700
@@ -264,7 +264,7 @@ async def test_gcp_pattern_fill_fast_copy_and_noop(dut):
 @cocotb.test()
 async def test_gcp_all_rops_transparency_and_unaligned(dut):
     """Verify all 8 ROPs, 1/2/4/8 bpp transparency, preload 0/1, narrow/wide, and odd addresses."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_gcp(dut)
 
     rng = random.Random(1984)
@@ -315,7 +315,7 @@ async def test_gcp_all_rops_transparency_and_unaligned(dut):
 @cocotb.test()
 async def test_gcp_randomized_vs_mame_oracle(dut):
     """Differential fuzz test: 25 randomized blits matched byte-for-byte against MAME oracle."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_gcp(dut)
 
     rng = random.Random(0x1984086)

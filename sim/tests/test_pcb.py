@@ -66,7 +66,7 @@ async def cpu_inta_pulse(dut) -> int:
 @cocotb.test()
 async def test_pcb_reset_reloc_and_chip_selects(dut):
     """Verify reset defaults, relocation register (I/O & Mem), and chip-select masks."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_pcb(dut)
 
     assert await pcb_read(dut, 0xFE) == 0x20FF
@@ -98,7 +98,7 @@ async def test_pcb_reset_reloc_and_chip_selects(dut):
 @cocotb.test()
 async def test_pcb_pic_priority_ltm_eoi_and_poll(dut):
     """Verify PIC priority ordering, IMASK, edge vs level mode, EOI, and POLL."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_pcb(dut)
 
     # Configure INT0 (pri 3, edge) and INT1 (pri 1, level)
@@ -137,7 +137,7 @@ async def test_pcb_pic_priority_ltm_eoi_and_poll(dut):
 @cocotb.test()
 async def test_pcb_timers_and_prescaling(dut):
     """Verify Timer 2 prescaling Timer 0, /INH gating, ALT mode, and timer IRQs."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_pcb(dut)
 
     # Unmask timer interrupts at priority 2
@@ -178,7 +178,7 @@ async def test_pcb_timers_and_prescaling(dut):
 @cocotb.test()
 async def test_pcb_dma_mem_and_io_unaligned(dut):
     """Verify DMA0 unaligned 16-bit Mem->Mem copy + IRQ and DMA1 DRQ1 8-bit IO->Mem."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_pcb(dut)
 
     mem = bytearray(0x2000)
@@ -271,4 +271,4 @@ async def test_pcb_dma_mem_and_io_unaligned(dut):
     assert vec == 0x0B, f"Expected DMA1 vec 0x0B, got 0x{vec:02X}"
     assert bytes(mem[0x0301:0x0304]) == bytes([0xAA, 0xBB, 0xCC])
 
-    responder_task.kill()
+    responder_task.cancel()

@@ -375,11 +375,11 @@ ModRMDecode     ModRMDecode(.clk(clk),
                             .rm_regnum(rm_regnum),
                             .bp_as_base(modrm_uses_bp_as_base));
 
-Flags           Flags(.clk(clk),
-                      .reset(reset),
-                      .flags_in(alu_flags_out),
-                      .flags_out(flags),
-                      .update_flags(update_flags));
+Flags           FlagsInst(.clk(clk),
+                          .reset(reset),
+                          .flags_in(alu_flags_out),
+                          .flags_out(flags),
+                          .update_flags(update_flags));
 
 JumpTest        JumpTest(.opcode(opcode),
                          .flags(flags),

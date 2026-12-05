@@ -263,7 +263,7 @@ def build_pcb_integration_rom() -> bytes:
 @cocotb.test()
 async def test_s80x86_80186_isa_and_memory_map(dut):
     """Boot s80x86 inside mindset_top via ioctl BIOS load and verify 80186 ISA + memory map."""
-    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     rom = build_smoke_rom()
     await load_rom_and_boot(dut, rom, [range(0, 128), range(0x7FF0, 0x8000)])
@@ -296,7 +296,7 @@ async def test_s80x86_80186_isa_and_memory_map(dut):
 @cocotb.test()
 async def test_s80x86_with_pcb_irq_timer_dma_reloc(dut):
     """End-to-end CPU + 80186 PCB integration: real IVT, Timer0 IRQ, DMA0 copy+IRQ, INT0, RELREG."""
-    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     rom = build_pcb_integration_rom()
     await load_rom_and_boot(dut, rom, [range(0, 0x300), range(0x7FF0, 0x8000)])
@@ -484,7 +484,7 @@ def build_mcu_integration_roms():
 @cocotb.test()
 async def test_s80x86_with_phase5_mcus(dut):
     """End-to-end 80186 + System/Sound/Stereo/Keyboard MCUs + multi-ROM ioctl + INT3 + DACs."""
-    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     bios_rom, sys_rom, snd_rom, kbd_rom = build_mcu_integration_roms()
     await load_rom_and_boot(
@@ -686,7 +686,7 @@ def build_phase6_iotrap_fdc_rom() -> bytes:
 @cocotb.test()
 async def test_s80x86_with_phase6_iotrap_and_fdc(dut):
     """End-to-end 80186 + DMA1 + IBM PC I/O Trap + Intel i8272A Floppy Boot Sector Load."""
-    cocotb.start_soon(Clock(dut.clk_sys, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     rom = build_phase6_iotrap_fdc_rom()
     await load_rom_and_boot(dut, rom, [range(0, 0x300), range(0x7FF0, 0x8000)])

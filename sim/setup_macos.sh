@@ -29,7 +29,7 @@ fi
 echo "==> Creating Python virtual environment at ${VENV_DIR}..."
 "${PYTHON_BIN}" -m venv "${VENV_DIR}"
 "${VENV_DIR}/bin/python" -m pip install --upgrade pip
-"${VENV_DIR}/bin/python" -m pip install "cocotb<2" pytest pillow
+"${VENV_DIR}/bin/python" -m pip install cocotb pytest pillow
 
 echo ""
 echo "Setup complete! To run the full simulation & verification suite:"

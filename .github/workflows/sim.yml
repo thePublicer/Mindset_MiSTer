@@ -53,7 +53,7 @@ jobs:
       - name: Install Python test dependencies
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install "cocotb<2" pytest pillow
+          python3 -m pip install cocotb pytest pillow
 
       - name: Run full verification suite (with libpng)
         run: make -C sim test

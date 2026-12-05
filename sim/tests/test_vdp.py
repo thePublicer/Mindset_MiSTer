@@ -74,7 +74,7 @@ async def start_vram_model(dut, vram_words):
 @cocotb.test()
 async def test_vdp_regs_palette_and_vram_readback(dut):
     """Verify dispctrl, rreg==5 status 0x0080, palette upload, and rreg==1 VRAM readback."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     vram = [0] * 16384
     # Place recognizable words in VRAM:
     # Native 320x200 16-color (dispctrl=0x0100): stepy=160, shift=1 (intx>>1)
@@ -113,13 +113,13 @@ async def test_vdp_regs_palette_and_vram_readback(dut):
     await vdp_write(dut, 0, (159 << 8) | 198)  # intx=0, inty=1 -> byte 0x2000
     assert await vdp_read(dut, 0) == sw16((0x789A << 4) & 0xFFFF)
 
-    vram_task.kill()
+    vram_task.cancel()
 
 
 @cocotb.test()
 async def test_vdp_modes_palette_and_interrupts(dut):
     """Verify native 16c/4c/2c, 400-line, IBM-layout interleave, screenpos, and VBlank/INT2."""
-    cocotb.start_soon(Clock(dut.clk, 35, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     vram = [0] * 16384
     vram_task = await start_vram_model(dut, vram)
     await reset_vdp(dut)
@@ -251,4 +251,4 @@ async def test_vdp_modes_palette_and_interrupts(dut):
     assert irq2 == 1, "Expected irq_scanline (INT2) high on scanline 13"
     assert irq1 == 0
 
-    vram_task.kill()
+    vram_task.cancel()

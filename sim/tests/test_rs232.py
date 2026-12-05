@@ -46,7 +46,7 @@ async def reg_r(dut, addr: int) -> int:
 @cocotb.test()
 async def test_rs232_module_id_and_loopback(dut):
     """Verify Slot 1 ID (0x73/0xF3), DLAB divisor, MCR loopback TX->RX, LSR/MSR, and IIR IRQs."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
     await reset_uart(dut)
 
     # 1. Module ID mode: expect 0x73 (no IRQ pending yet)

@@ -128,7 +128,9 @@ module mindset_top (
     );
 
     // Hold CPU + PCB + MCUs in reset while any ROM (indices 0..3) is downloading
+    /* verilator lint_off SYNCASYNCNET */
     logic cpu_reset;
+    /* verilator lint_on SYNCASYNCNET */
     always_ff @(posedge clk_sys) begin
         if (reset)
             cpu_reset <= 1'b1;
@@ -501,7 +503,7 @@ module mindset_top (
 
     // Memory arbiter busy + region tracking (1-cycle synchronous latency)
     logic [1:0] mem_region_r;
-    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+    always_ff @(posedge clk_sys) begin
         if (cpu_reset) begin
             mem_busy     <= 1'b0;
             mem_owner_r  <= MEM_OWNER_NONE;
@@ -692,7 +694,7 @@ module mindset_top (
     assign dma_ack   = dma_is_io ? dma_io_ack   : dma_mem_ack;
     assign dma_rdata = dma_is_io ? io_bus_rdata : mem_rdata;
 
-    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+    always_ff @(posedge clk_sys) begin
         if (cpu_reset) begin
             io_busy          <= 1'b0;
             io_owner_dma     <= 1'b0;
@@ -762,7 +764,7 @@ module mindset_top (
     assign dbg_mem_wr     = mem_access && mem_wr_en;
 `ifdef VERILATOR
     logic cpu_has_fetched;
-    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+    always_ff @(posedge clk_sys) begin
         if (cpu_reset)
             cpu_has_fetched <= 1'b0;
         else if (cpu.Microcode.fifo_rd_en)

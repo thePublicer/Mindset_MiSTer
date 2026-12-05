@@ -145,10 +145,6 @@ module mcs48_upi41 #(
         return {UPI41_EN ? 1'b0 : p[11], lo_next};
     endfunction
 
-    function automatic logic [6:0] reg_addr(input logic bank, input logic [2:0] r);
-        return {2'b00, bank, bank, r};
-    endfunction
-
     // UPI-41 P2 output flag overlay (without modifying p2_latch)
     logic [7:0] p2_mask;
     assign p2_mask = (UPI41_EN && dma_enabled) ? 8'h3F : 8'hFF;
@@ -290,11 +286,12 @@ module mcs48_upi41 #(
     logic [8:0] add_sum;
     logic       add_ac;
 
-    // Indirect RAM pointer R0 or R1
-    logic [6:0] r0_addr, r1_addr;
+    // Indirect RAM pointer R0 or R1 and direct register Rn address
+    logic [6:0] r0_addr, r1_addr, rn_addr;
     logic [6:0] ri_ptr;
-    assign r0_addr = reg_addr(bs, 3'd0);
-    assign r1_addr = reg_addr(bs, 3'd1);
+    assign r0_addr = {2'b00, bs, bs, 3'd0};
+    assign r1_addr = {2'b00, bs, bs, 3'd1};
+    assign rn_addr = {2'b00, bs, bs, opcode[2:0]};
     assign ri_ptr  = opcode[0] ? ram[r1_addr][6:0] : ram[r0_addr][6:0];
 
     // Operand mux for ADD/ADDC (used in ST_EXEC_C1 and ST_EXEC_C2)
@@ -304,7 +301,7 @@ module mcs48_upi41 #(
         if (state == ST_EXEC_C1) begin
             add_cin = (opcode[7:4] == 4'h7) ? cy : 1'b0;
             if (opcode[3])
-                add_op = ram[reg_addr(bs, opcode[2:0])];
+                add_op = ram[rn_addr];
             else
                 add_op = ram[ri_ptr];
         end else begin
@@ -470,7 +467,7 @@ module mcs48_upi41 #(
                             8'h17: acc <= acc + 8'd1;    // INC A
                             8'h18, 8'h19, 8'h1A, 8'h1B,
                             8'h1C, 8'h1D, 8'h1E, 8'h1F:
-                                ram[reg_addr(bs, opcode[2:0])] <= ram[reg_addr(bs, opcode[2:0])] + 8'd1;
+                                ram[rn_addr] <= ram[rn_addr] + 8'd1;
 
                             8'h20, 8'h21: begin // XCH A, @Ri
                                 acc         <= ram[ri_ptr];
@@ -486,8 +483,8 @@ module mcs48_upi41 #(
                             8'h27: acc <= 8'h00;         // CLR A
                             8'h28, 8'h29, 8'h2A, 8'h2B,
                             8'h2C, 8'h2D, 8'h2E, 8'h2F: begin // XCH A, Rn
-                                acc <= ram[reg_addr(bs, opcode[2:0])];
-                                ram[reg_addr(bs, opcode[2:0])] <= acc;
+                                acc <= ram[rn_addr];
+                                ram[rn_addr] <= acc;
                             end
 
                             8'h30, 8'h31: begin // XCHD A, @Ri
@@ -511,7 +508,7 @@ module mcs48_upi41 #(
                             8'h47: acc <= {acc[3:0], acc[7:4]}; // SWAP A
                             8'h48, 8'h49, 8'h4A, 8'h4B,
                             8'h4C, 8'h4D, 8'h4E, 8'h4F:
-                                acc <= acc | ram[reg_addr(bs, opcode[2:0])];
+                                acc <= acc | ram[rn_addr];
 
                             8'h50, 8'h51: acc <= acc & ram[ri_ptr]; // ANL A, @Ri
                             8'h55: begin // STRT T
@@ -525,7 +522,7 @@ module mcs48_upi41 #(
                             end
                             8'h58, 8'h59, 8'h5A, 8'h5B,
                             8'h5C, 8'h5D, 8'h5E, 8'h5F:
-                                acc <= acc & ram[reg_addr(bs, opcode[2:0])];
+                                acc <= acc & ram[rn_addr];
 
                             8'h60, 8'h61,
                             8'h68, 8'h69, 8'h6A, 8'h6B,
@@ -562,7 +559,7 @@ module mcs48_upi41 #(
                             8'hA7: cy <= ~cy;                 // CPL C
                             8'hA8, 8'hA9, 8'hAA, 8'hAB,
                             8'hAC, 8'hAD, 8'hAE, 8'hAF:
-                                ram[reg_addr(bs, opcode[2:0])] <= acc;
+                                ram[rn_addr] <= acc;
 
                             8'hB5: f1 <= ~f1; // CPL F1
 
@@ -570,7 +567,7 @@ module mcs48_upi41 #(
                             8'hC7: acc <= {cy, ac, f0, bs, 1'b1, sp}; // MOV A, PSW
                             8'hC8, 8'hC9, 8'hCA, 8'hCB,
                             8'hCC, 8'hCD, 8'hCE, 8'hCF:
-                                ram[reg_addr(bs, opcode[2:0])] <= ram[reg_addr(bs, opcode[2:0])] - 8'd1;
+                                ram[rn_addr] <= ram[rn_addr] - 8'd1;
 
                             8'hD0, 8'hD1: acc <= acc ^ ram[ri_ptr]; // XRL A, @Ri
                             8'hD5: bs <= 1'b1;                      // SEL RB1
@@ -583,7 +580,7 @@ module mcs48_upi41 #(
                             end
                             8'hD8, 8'hD9, 8'hDA, 8'hDB,
                             8'hDC, 8'hDD, 8'hDE, 8'hDF:
-                                acc <= acc ^ ram[reg_addr(bs, opcode[2:0])];
+                                acc <= acc ^ ram[rn_addr];
 
                             8'hE5: begin
                                 if (UPI41_EN)
@@ -606,7 +603,7 @@ module mcs48_upi41 #(
                             end
                             8'hF8, 8'hF9, 8'hFA, 8'hFB,
                             8'hFC, 8'hFD, 8'hFE, 8'hFF:
-                                acc <= ram[reg_addr(bs, opcode[2:0])];
+                                acc <= ram[rn_addr];
 
                             default: ; // Illegal opcode -> 1-cycle NOP
                         endcase
@@ -744,7 +741,7 @@ module mcs48_upi41 #(
                         8'hB6: if (f0) pc <= {pch_saved, arg};    // JF0
                         8'hB8, 8'hB9, 8'hBA, 8'hBB,
                         8'hBC, 8'hBD, 8'hBE, 8'hBF:
-                            ram[reg_addr(bs, opcode[2:0])] <= arg; // MOV Rn, #n
+                            ram[rn_addr] <= arg; // MOV Rn, #n
 
                         8'hC6: if (acc == 8'h00) pc <= {pch_saved, arg}; // JZ
                         8'hD3: acc <= acc ^ arg;                         // XRL A, #n
@@ -754,8 +751,8 @@ module mcs48_upi41 #(
                         8'hE8, 8'hE9, 8'hEA, 8'hEB,
                         8'hEC, 8'hED, 8'hEE, 8'hEF: begin // DJNZ Rn, addr
                             logic [7:0] rn_dec;
-                            rn_dec = ram[reg_addr(bs, opcode[2:0])] - 8'd1;
-                            ram[reg_addr(bs, opcode[2:0])] <= rn_dec;
+                            rn_dec = ram[rn_addr] - 8'd1;
+                            ram[rn_addr] <= rn_dec;
                             if (rn_dec != 8'h00)
                                 pc <= {pch_saved, arg};
                         end

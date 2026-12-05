@@ -136,7 +136,7 @@ async def service_sd_once(dut, disks: list[bytearray]):
 @cocotb.test()
 async def test_fdc_reset_seek_recal_and_status(dut):
     """Verify 0x8050 control/reset, 4-drive SENSE INT, SEEK, RECALIBRATE, SENSE DRV, READ ID."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
     await reset_fdc(dut)
     await mount_disk(dut, drive=0, size_bytes=368640, readonly=False)
 
@@ -195,7 +195,7 @@ async def test_fdc_reset_seek_recal_and_status(dut):
 @cocotb.test()
 async def test_fdc_dma_multi_sector_read_write_and_errors(dut):
     """Verify MT multi-sector DMA read across head 0->1, DMA write commit, WP error, unmounted error."""
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
     await reset_fdc(dut)
 
     # Build 360 KB (40x2x9) disk 0 with unique pattern per LBA
