@@ -613,7 +613,7 @@ module i80186_pcb (
                 end else begin
                     for (int e = 0; e < 4; e++) begin
                         if (pic_ack_mask[4 + e] && !intr_ext_con[e][4])
-                            intr_request[4 + e] <= 1'b0;
+                            intr_request[4 + e] <= (ext_int[e] && !ext_int_prev[e]);
                     end
                 end
             end

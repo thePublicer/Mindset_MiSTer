@@ -29,19 +29,25 @@ task do_mul;
         flags_out[ZF_IDX] = 1'b0;
         out = 32'b0;
         if (!is_8_bit) begin
-            if (is_signed)
+            if (is_signed) begin
                 out[31:0] = {{16{a[15]}}, a} * {{16{b[15]}}, b};
-            else
+                flags_out[CF_IDX] = (out[31:16] != {16{out[15]}});
+                flags_out[OF_IDX] = (out[31:16] != {16{out[15]}});
+            end else begin
                 out[31:0] = {16'b0, a} * {16'b0, b};
-            flags_out[CF_IDX] = |out[31:16];
-            flags_out[OF_IDX] = |out[31:16];
+                flags_out[CF_IDX] = |out[31:16];
+                flags_out[OF_IDX] = |out[31:16];
+            end
         end else begin
-            if (is_signed)
+            if (is_signed) begin
                 out = {16'b0, {{8{a[7]}}, a[7:0]} * {{8{b[7]}}, b[7:0]}};
-            else
+                flags_out[CF_IDX] = (out[15:8] != {8{out[7]}});
+                flags_out[OF_IDX] = (out[15:8] != {8{out[7]}});
+            end else begin
                 out = {16'b0, {8'b0, a[7:0]} * {8'b0, b[7:0]}};
-            flags_out[CF_IDX] = |out[15:8];
-            flags_out[OF_IDX] = |out[15:8];
+                flags_out[CF_IDX] = |out[15:8];
+                flags_out[OF_IDX] = |out[15:8];
+            end
         end
     end
 endtask

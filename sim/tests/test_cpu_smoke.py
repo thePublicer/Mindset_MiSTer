@@ -859,3 +859,93 @@ async def test_s80x86_6mhz_system_timer_diagnostic(dut):
     # MC polling loop with CX=100 must finish well before timeout (remaining CX > 50)
     assert rem_cx > 50, f"BIOS-style MC polling timeout too tight or failed: rem_cx={rem_cx}"
 
+
+def build_imul_flags_rom() -> bytes:
+    """Verify Intel 80186 signed IMUL (1-op & 3-op imm) CF/OF flags vs unsigned MUL."""
+    rom = bytearray(0x8000)
+    code = bytearray([
+        0xFA,                   # cli
+        0x31, 0xC0,             # xor ax, ax
+        0x8E, 0xD0,             # mov ss, ax
+        0xBC, 0x00, 0x10,       # mov sp, 0x1000
+    ])
+
+    def capture_flags(port: int):
+        # pushf; pop ax; and ax, 0x0801 (OF | CF); out port, ax
+        code.extend(bytes([0x9C, 0x58, 0x25, 0x01, 0x08]))
+        code.extend(bytes([0xBA, port & 0xFF, (port >> 8) & 0xFF, 0xEF]))
+
+    # 1) 16-bit IMUL negative non-overflow: -5 * 3 = -15 (0xFFFF_FFF1) -> CF=0, OF=0
+    code += bytes([0xB8, 0xFB, 0xFF])        # mov ax, -5
+    code += bytes([0xBB, 0x03, 0x00])        # mov bx, 3
+    code += bytes([0xF7, 0xEB])              # imul bx
+    capture_flags(0x9050)
+
+    # 2) 16-bit IMUL negative overflow: -32768 * -1 = +32768 (0x0000_8000) -> CF=1, OF=1
+    code += bytes([0xB8, 0x00, 0x80])        # mov ax, -32768
+    code += bytes([0xBB, 0xFF, 0xFF])        # mov bx, -1
+    code += bytes([0xF7, 0xEB])              # imul bx
+    capture_flags(0x9052)
+
+    # 3) 80186 3-op IMUL imm8 negative non-overflow: IMUL AX, BX, -4 (-100 * -4? test 100 * -4 = -400) -> CF=0, OF=0
+    code += bytes([0xBB, 0x64, 0x00])        # mov bx, 100
+    code += bytes([0x6B, 0xC3, 0xFC])        # imul ax, bx, -4
+    capture_flags(0x9054)
+
+    # 4) 8-bit IMUL negative non-overflow: -3 * 7 = -21 (0xFFEB) -> CF=0, OF=0
+    code += bytes([0xB0, 0xFD])              # mov al, -3
+    code += bytes([0xB3, 0x07])              # mov bl, 7
+    code += bytes([0xF6, 0xEB])              # imul bl
+    capture_flags(0x9056)
+
+    # 5) 8-bit IMUL overflow: -128 * -1 = +128 (0x0080) -> CF=1, OF=1
+    code += bytes([0xB0, 0x80])              # mov al, -128
+    code += bytes([0xB3, 0xFF])              # mov bl, -1
+    code += bytes([0xF6, 0xEB])              # imul bl
+    capture_flags(0x9058)
+
+    # 6) 16-bit unsigned MUL overflow: 0x0100 * 0x0100 = 0x0001_0000 -> CF=1, OF=1
+    code += bytes([0xB8, 0x00, 0x01])        # mov ax, 0x0100
+    code += bytes([0xBB, 0x00, 0x01])        # mov bx, 0x0100
+    code += bytes([0xF7, 0xE3])              # mul bx
+    capture_flags(0x905A)
+
+    code += bytes([0xF4])                    # hlt
+
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_s80x86_signed_imul_flags(dut):
+    """Verify signed IMUL sets CF/OF=0 for negative products that fit in 8/16 bits."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    rom = build_imul_flags_rom()
+    await load_rom_and_boot(dut, rom, [range(0, 0x100), range(0x7FF0, 0x8000)])
+
+    io_writes = {}
+    halted = False
+    for _ in range(15000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"IMUL flags ROM did not halt; io_writes={io_writes}"
+    expected = {
+        0x9050: 0x0000,  # 16-bit IMUL -5 * 3 = -15 (fits in 16 bits)
+        0x9052: 0x0801,  # 16-bit IMUL -32768 * -1 = +32768 (overflow)
+        0x9054: 0x0000,  # 186 IMUL AX, BX, -4 = -400 (fits in 16 bits)
+        0x9056: 0x0000,  # 8-bit IMUL -3 * 7 = -21 (fits in 8 bits)
+        0x9058: 0x0801,  # 8-bit IMUL -128 * -1 = +128 (overflow)
+        0x905A: 0x0801,  # 16-bit unsigned MUL overflow
+    }
+    for port, exp in expected.items():
+        got = io_writes.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+

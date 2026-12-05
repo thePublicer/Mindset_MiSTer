@@ -302,8 +302,6 @@ bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t>
 } // namespace
 
 int main(int argc, char **argv) {
-    Verilated::commandArgs(argc, argv);
-
     std::string bios_path;
     std::string rom_lo_path;
     std::string rom_hi_path;
@@ -320,6 +318,8 @@ int main(int argc, char **argv) {
     bool log_io = false;
     bool log_fdc = false;
     bool log_pcb = false;
+    bool log_vdp = false;
+    bool log_gcp = false;
     bool stereo_en = true;
     bool gui_mode = false;
     int gui_scale = 1;
@@ -374,6 +374,10 @@ int main(int argc, char **argv) {
             log_fdc = true;
         } else if (arg == "--log-pcb") {
             log_pcb = true;
+        } else if (arg == "--log-vdp") {
+            log_vdp = true;
+        } else if (arg == "--log-gcp") {
+            log_gcp = true;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
@@ -381,7 +385,8 @@ int main(int argc, char **argv) {
                       << "                    [--no-stereo]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
-                      << "                    [--screenshot <out.png>] [--trace <out.vcd>] [--log-io] [--log-fdc] [--log-pcb]\n"
+                      << "                    [--screenshot <out.png>] [--trace <out.vcd>]\n"
+                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp]\n"
 #ifdef USE_SDL2
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
@@ -399,6 +404,12 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+
+    std::vector<const char *> vargs(argv, argv + argc);
+    if (log_gcp) {
+        vargs.push_back("+log-gcp");
+    }
+    Verilated::commandArgs(static_cast<int>(vargs.size()), vargs.data());
 
 #ifndef USE_SDL2
     if (gui_mode) {
@@ -713,14 +724,15 @@ int main(int argc, char **argv) {
         }
 #endif
 
-        if (log_io || log_fdc || log_pcb) {
+        if (log_io || log_fdc || log_pcb || log_vdp) {
             uint16_t addr = top.dbg_last_io_addr;
             bool is_fdc = (addr >= 0x8050 && addr <= 0x8063);
             bool is_pcb = (addr >= 0xFF00);
-            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb))) {
+            bool is_vdp = (addr >= 0x8320 && addr <= 0x8323);
+            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp))) {
                 std::printf("[cyc %llu] %s WR [%04X] = %04X\n",
                             static_cast<unsigned long long>(cycles),
-                            is_pcb ? "PCB" : (is_fdc ? "FDC" : "IO"),
+                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : "IO")),
                             addr, top.dbg_last_io_data);
             } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb))) {
                 if (is_pcb) {

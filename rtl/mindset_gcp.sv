@@ -648,4 +648,24 @@ module mindset_gcp (
         end
     end
 
+`ifdef VERILATOR
+    logic dbg_log_gcp;
+    initial dbg_log_gcp = ($test$plusargs("log-gcp") != 0);
+
+    always_ff @(posedge clk) begin
+        if (dbg_log_gcp) begin
+            if (state == ST_HDR_CHECK && global_mode != 16'h0005 && global_mode != 16'h0101) begin
+                $display("GCP: gmode=%04X pkt=%04X:%04X (unhandled)",
+                         global_mode, packet_seg, packet_adr);
+            end else if (state == ST_BLIT_DISPATCH) begin
+                $display("GCP: gmode=%04X pkt=%04X:%04X mode=%04X src=%04X:%04X.%X dst=%04X:%04X.%X sz=%Xx%X step=%X:%X mask=%04X:%04X k=%04X",
+                         global_mode, packet_seg, packet_adr, mode,
+                         src_seg, src_adr, src_sft[3:0],
+                         dst_seg, dst_adr, dst_sft[3:0],
+                         width, height, sy, dy, rmask, wmask, kmask);
+            end
+        end
+    end
+`endif
+
 endmodule

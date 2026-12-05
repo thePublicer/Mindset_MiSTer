@@ -24,6 +24,7 @@ module mindset_vdp (
     input  logic        io_access,
     input  logic        io_wr_en,
     input  logic        io_addr_ctrl,   // 0 = 0x8320 (dispreg), 1 = 0x8322 (dispctrl)
+    input  logic [1:0]  io_bytesel,
     input  logic [15:0] io_wdata,
     output logic [15:0] io_rdata,
     output logic        io_ack,
@@ -227,7 +228,8 @@ module mindset_vdp (
                 if (io_wr_en) begin
                     io_ack <= 1'b1;
                     if (io_addr_ctrl) begin
-                        dispctrl <= io_wdata;
+                        if (io_bytesel[0]) dispctrl[7:0]  <= io_wdata[7:0];
+                        if (io_bytesel[1]) dispctrl[15:8] <= io_wdata[15:8];
                     end else begin
                         case (wreg)
                             3'd0: screenpos_hi <= io_wdata[15:8];
@@ -293,7 +295,9 @@ module mindset_vdp (
     end
 
     // Interrupt outputs
-    assign irq_vblank   = (vcnt >= V_VIS);
+    // Match MAME's 100 us VBlank pulse (~3 scanlines @ 31.47 kHz) so level-triggered
+    // INT1 handlers do not spuriously re-fire throughout the 45-line vertical blank.
+    assign irq_vblank   = (vcnt >= V_VIS) && (vcnt < (V_VIS + 10'd3));
     assign irq_scanline = (vcnt == int_scanline);
 
     // =========================================================================

@@ -23,6 +23,7 @@ async def reset_vdp(dut):
     dut.io_access.value = 0
     dut.io_wr_en.value = 0
     dut.io_addr_ctrl.value = 0
+    dut.io_bytesel.value = 0b11
     dut.io_wdata.value = 0
     dut.vram_rdata.value = 0
     for _ in range(4):
@@ -31,10 +32,11 @@ async def reset_vdp(dut):
     await RisingEdge(dut.clk)
 
 
-async def vdp_write(dut, is_ctrl: int, val: int):
+async def vdp_write(dut, is_ctrl: int, val: int, bytesel: int = 0b11):
     dut.io_access.value = 1
     dut.io_wr_en.value = 1
     dut.io_addr_ctrl.value = is_ctrl
+    dut.io_bytesel.value = bytesel & 0x3
     dut.io_wdata.value = val & 0xFFFF
     while True:
         await RisingEdge(dut.clk)
@@ -50,6 +52,7 @@ async def vdp_read(dut, is_ctrl: int) -> int:
     dut.io_access.value = 1
     dut.io_wr_en.value = 0
     dut.io_addr_ctrl.value = is_ctrl
+    dut.io_bytesel.value = 0b11
     while True:
         await RisingEdge(dut.clk)
         await ReadOnly()
@@ -190,9 +193,15 @@ async def test_vdp_modes_palette_and_interrupts(dut):
 
     async def step_to(target_x: int, target_y: int):
         """Advance ce_vdp=1 until output pipeline presents pixel (target_x, target_y)."""
+        from cocotb.triggers import ClockCycles
         exp_h = (target_x + 1) % 910
         exp_v = (target_y + (1 if target_x == 909 else 0)) % 525
+        cur_pos = int(dut.vcnt.value) * 910 + int(dut.hcnt.value)
+        tgt_pos = exp_v * 910 + exp_h
+        delta = (tgt_pos - cur_pos) % (910 * 525)
         dut.ce_vdp.value = 1
+        if delta > 5:
+            await ClockCycles(dut.clk, delta - 4)
         while True:
             await RisingEdge(dut.clk)
             await ReadOnly()
@@ -251,4 +260,25 @@ async def test_vdp_modes_palette_and_interrupts(dut):
     assert irq2 == 1, "Expected irq_scanline (INT2) high on scanline 13"
     assert irq1 == 0
 
+    # Verify 8-bit dispctrl writes preserve the unwritten byte lane
+    await vdp_write(dut, 1, 0x2154, bytesel=0b11)
+    assert await vdp_read(dut, 1) == 0x2154
+    await vdp_write(dut, 1, 0x0012, bytesel=0b01)  # low byte only
+    assert await vdp_read(dut, 1) == 0x2112
+    await vdp_write(dut, 1, 0x4100, bytesel=0b10)  # high byte only
+    assert await vdp_read(dut, 1) == 0x4112
+
+    # Stop per-cycle Python VRAM responder and jump near V_VIS (line 479) to test VBlank pulse quickly
     vram_task.cancel()
+    dut.vcnt.value = 479
+    dut.hcnt.value = 900
+    await RisingEdge(dut.clk)
+
+    # Verify INT1 irq_vblank pulses for ~95 us (vcnt=480..482 high, vcnt=483 low)
+    _, irq1_479, _ = await step_to(905, 479)
+    _, irq1_480, _ = await step_to(10, 480)
+    _, irq1_482, _ = await step_to(10, 482)
+    _, irq1_483, _ = await step_to(10, 483)
+    assert irq1_479 == 0, "Expected irq_vblank low on scanline 479"
+    assert irq1_480 == 1 and irq1_482 == 1, "Expected irq_vblank high on scanlines 480..482"
+    assert irq1_483 == 0, "Expected irq_vblank deasserted by scanline 483 (~95 us pulse)"

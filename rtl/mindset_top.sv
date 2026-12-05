@@ -695,6 +695,7 @@ module mindset_top #(
     logic        vdp_io_access;
     logic        vdp_io_wr_en;
     logic        vdp_io_addr_ctrl;
+    logic [1:0]  vdp_io_bytesel;
     logic [15:0] vdp_io_wdata;
     logic [15:0] vdp_io_rdata;
     logic        vdp_io_ack;
@@ -707,12 +708,14 @@ module mindset_top #(
     // Latch request parameters when multi-cycle I/O slave is selected
     logic        io_wr_r;
     logic        io_addr_bit1_r;
+    logic [1:0]  io_bytesel_r;
     logic [15:0] io_wdata_r;
     logic [15:0] io_fast_rdata_r;
 
     assign vdp_io_access    = (io_start && vdp_io_sel) || (io_busy && io_is_vdp_r);
     assign vdp_io_wr_en     = io_busy ? io_wr_r        : io_bus_wr_en;
     assign vdp_io_addr_ctrl = io_busy ? io_addr_bit1_r : io_bus_addr[1];
+    assign vdp_io_bytesel   = io_busy ? io_bytesel_r   : io_bus_bytesel;
     assign vdp_io_wdata     = io_busy ? io_wdata_r     : io_bus_wdata;
 
     assign gcp_io_access    = (io_start && gcp_io_sel) || (io_busy && io_is_gcp_r);
@@ -747,6 +750,7 @@ module mindset_top #(
             io_is_gcp_r      <= 1'b0;
             io_wr_r          <= 1'b0;
             io_addr_bit1_r   <= 1'b0;
+            io_bytesel_r     <= 2'b11;
             io_wdata_r       <= 16'h0000;
             io_fast_rdata_r  <= 16'h0000;
             dbg_io_wr        <= 1'b0;
@@ -770,6 +774,7 @@ module mindset_top #(
                 io_is_gcp_r    <= gcp_io_sel;
                 io_wr_r        <= io_bus_wr_en;
                 io_addr_bit1_r <= io_bus_addr[1];
+                io_bytesel_r   <= io_bus_bytesel;
                 io_wdata_r     <= io_bus_wdata;
 
                 // Latch single-cycle slave readback on io_start edge
@@ -864,6 +869,7 @@ module mindset_top #(
         .io_access    (vdp_io_access),
         .io_wr_en     (vdp_io_wr_en),
         .io_addr_ctrl (vdp_io_addr_ctrl),
+        .io_bytesel   (vdp_io_bytesel),
         .io_wdata     (vdp_io_wdata),
         .io_rdata     (vdp_io_rdata),
         .io_ack       (vdp_io_ack),
