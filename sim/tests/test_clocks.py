@@ -12,6 +12,7 @@ async def test_exact_clock_enable_ratios(dut):
       - ce_vdp_2x : 6300 / 6300 = 28.636363 MHz
       - ce_pix    : 3150 / 6300 = 14.318181 MHz (1/2)
       - ce_syscpu : 1575 / 6300 =  7.159091 MHz (1/4)
+      - ce_12m    : 2640 / 6300 = 12.000000 MHz (44/105)
       - ce_6m     : 1320 / 6300 =  6.000000 MHz (22/105)
       - ce_fdc    : 1760 / 6300 =  8.000000 MHz (88/315)
     """
@@ -26,6 +27,7 @@ async def test_exact_clock_enable_ratios(dut):
     cnt_vdp_2x = 0
     cnt_pix = 0
     cnt_syscpu = 0
+    cnt_12m = 0
     cnt_6m = 0
     cnt_fdc = 0
 
@@ -35,11 +37,13 @@ async def test_exact_clock_enable_ratios(dut):
         cnt_vdp_2x += int(dut.ce_vdp_2x.value)
         cnt_pix += int(dut.ce_pix.value)
         cnt_syscpu += int(dut.ce_syscpu.value)
+        cnt_12m += int(dut.ce_12m.value)
         cnt_6m += int(dut.ce_6m.value)
         cnt_fdc += int(dut.ce_fdc.value)
 
     assert cnt_vdp_2x == 6300, f"ce_vdp_2x={cnt_vdp_2x}, expected 6300"
     assert cnt_pix == 3150, f"ce_pix={cnt_pix}, expected 3150"
     assert cnt_syscpu == 1575, f"ce_syscpu={cnt_syscpu}, expected 1575"
+    assert cnt_12m == 2640, f"ce_12m={cnt_12m}, expected 2640"
     assert cnt_6m == 1320, f"ce_6m={cnt_6m}, expected 1320"
     assert cnt_fdc == 1760, f"ce_fdc={cnt_fdc}, expected 1760"

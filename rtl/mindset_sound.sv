@@ -1,20 +1,25 @@
 //============================================================================
 //  1984 Mindset Personal Computer - Sound Subsystem
-//    - On-board Sound MCU: Intel i8042 (UPI-41A @ 6.000 MHz), I/O 0x82A0-0x82A3
-//    - Optional Stereo Sound Module (Slot 0): Intel i8042 @ 6.000 MHz,
+//    - On-board Sound MCU: Intel i8042 (UPI-41A @ 12.000 MHz), I/O 0x82A0-0x82A3
+//    - Optional Stereo Sound Module (Slot 0): Intel i8042 @ 12.000 MHz,
 //        I/O 0x8080-0x80BF (returns ID 0x13 when module_id_mode == 1,
 //        else mirrored i8042 DATA/STATUS at +0/+2)
 //    - Dual R2R-style multiplying DACs:
 //        P1 = 8-bit waveform (0x80 center), P2 = 8-bit volume (0x00..0xFF)
 //        Signed 16-bit audio = s8(P1 - 0x80) * u8(P2)  [-32640 .. +32385]
+//    - 4-pole analog reconstruction low-pass filter (375 kHz sample rate,
+//        alpha = 1/32 -> ~1.86 kHz pole, -57 dB at the ~9.6 kHz 4-voice
+//        time-division-multiplexed DAC switching carrier)
 //============================================================================
 
 `default_nettype none
 
-module mindset_sound (
+module mindset_sound #(
+    parameter bit LPF_EN = 1'b1
+) (
     input  logic        clk,
     input  logic        reset,
-    input  logic        ce_6m,
+    input  logic        ce_12m,
 
     // Enable optional Stereo Sound Module in Slot 0 (0x8080-0x80BF)
     input  logic        stereo_en,
@@ -46,7 +51,7 @@ module mindset_sound (
 );
 
     // -------------------------------------------------------------------------
-    // On-board Sound MCU (i8042 @ 6.000 MHz)
+    // On-board Sound MCU (i8042 @ 12.000 MHz)
     // -------------------------------------------------------------------------
     /* verilator lint_off UNUSEDSIGNAL */
     logic [7:0]  ob_p1_out, ob_p2_out, ob_bus_out;
@@ -60,7 +65,7 @@ module mindset_sound (
     ) onboard_mcu (
         .clk          (clk),
         .reset        (reset),
-        .ce           (ce_6m),
+        .ce           (ce_12m),
         .rom_wr       (rom_wr),
         .rom_addr     (rom_addr),
         .rom_wdata    (rom_wdata),
@@ -98,7 +103,7 @@ module mindset_sound (
     end
 
     // -------------------------------------------------------------------------
-    // Optional Stereo Sound Module MCU (Slot 0, i8042 @ 6.000 MHz)
+    // Optional Stereo Sound Module MCU (Slot 0, i8042 @ 12.000 MHz)
     // -------------------------------------------------------------------------
     logic stereo_rd, stereo_wr;
     assign stereo_rd = stereo_en && !module_id_mode && slot0_rd;
@@ -117,7 +122,7 @@ module mindset_sound (
     ) stereo_mcu (
         .clk          (clk),
         .reset        (reset || !stereo_en),
-        .ce           (ce_6m),
+        .ce           (ce_12m),
         .rom_wr       (rom_wr),
         .rom_addr     (rom_addr),
         .rom_wdata    (rom_wdata),
@@ -184,13 +189,72 @@ module mindset_sound (
     assign st_vol_s  = $signed({1'b0, st_vol});
     assign st_prod   = st_wave_s * st_vol_s;
 
+    // -------------------------------------------------------------------------
+    // 4-Pole Analog Reconstruction Low-Pass Filter (Multiplier-Free)
+    //   Sample tick: ce_12m / 32 = 375.0 kHz (well above 9.6 kHz TDM carrier)
+    //   Each pole:   y <= y + ((x - y) >>> 5)  (alpha = 1/32 -> fc ~ 1865 Hz)
+    //   4 cascaded poles suppress the ~9.6 kHz 4-voice TDM carrier by ~57 dB
+    //   while keeping musical audio (50 Hz - 1.5 kHz) clean and warm.
+    //   Fixed-point Q16.10 stored in 28-bit signed registers (2 guard bits).
+    // -------------------------------------------------------------------------
+    logic [4:0] lpf_div;
+    logic       ce_lpf;
+    always_ff @(posedge clk) begin
+        if (reset)
+            lpf_div <= 5'd0;
+        else if (ce_12m)
+            lpf_div <= lpf_div + 5'd1;
+    end
+    assign ce_lpf = ce_12m && (lpf_div == 5'd31);
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [27:0] ob_lpf0, ob_lpf1, ob_lpf2, ob_lpf3;
+    logic signed [27:0] st_lpf0, st_lpf1, st_lpf2, st_lpf3;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    logic signed [27:0] ob_in_fp, st_in_fp;
+    assign ob_in_fp = $signed({{2{ob_prod[15]}}, ob_prod[15:0], 10'd0});
+    assign st_in_fp = $signed({{2{st_prod[15]}}, st_prod[15:0], 10'd0});
+
     always_ff @(posedge clk) begin
         if (reset) begin
+            ob_lpf0 <= 28'sd0;
+            ob_lpf1 <= 28'sd0;
+            ob_lpf2 <= 28'sd0;
+            ob_lpf3 <= 28'sd0;
+            st_lpf0 <= 28'sd0;
+            st_lpf1 <= 28'sd0;
+            st_lpf2 <= 28'sd0;
+            st_lpf3 <= 28'sd0;
             audio_l <= 16'h0000;
             audio_r <= 16'h0000;
         end else begin
-            audio_l <= ob_prod[15:0];
-            audio_r <= stereo_en ? st_prod[15:0] : ob_prod[15:0];
+            if (ce_lpf) begin
+                ob_lpf0 <= ob_lpf0 + ((ob_in_fp - ob_lpf0) >>> 5);
+                ob_lpf1 <= ob_lpf1 + ((ob_lpf0  - ob_lpf1) >>> 5);
+                ob_lpf2 <= ob_lpf2 + ((ob_lpf1  - ob_lpf2) >>> 5);
+                ob_lpf3 <= ob_lpf3 + ((ob_lpf2  - ob_lpf3) >>> 5);
+
+                if (stereo_en) begin
+                    st_lpf0 <= st_lpf0 + ((st_in_fp - st_lpf0) >>> 5);
+                    st_lpf1 <= st_lpf1 + ((st_lpf0  - st_lpf1) >>> 5);
+                    st_lpf2 <= st_lpf2 + ((st_lpf1  - st_lpf2) >>> 5);
+                    st_lpf3 <= st_lpf3 + ((st_lpf2  - st_lpf3) >>> 5);
+                end else begin
+                    st_lpf0 <= 28'sd0;
+                    st_lpf1 <= 28'sd0;
+                    st_lpf2 <= 28'sd0;
+                    st_lpf3 <= 28'sd0;
+                end
+            end
+
+            if (LPF_EN) begin
+                audio_l <= ob_lpf3[25:10];
+                audio_r <= stereo_en ? st_lpf3[25:10] : ob_lpf3[25:10];
+            end else begin
+                audio_l <= ob_prod[15:0];
+                audio_r <= stereo_en ? st_prod[15:0] : ob_prod[15:0];
+            end
         end
     end
 

@@ -12,7 +12,7 @@ def to_s16(v: int) -> int:
 
 async def reset_and_load(dut, rom_bytes: dict[int, int]):
     dut.reset.value = 1
-    dut.ce_6m.value = 0
+    dut.ce_12m.value = 0
     dut.stereo_en.value = 1
     dut.module_id_mode.value = 1
     dut.rom_wr.value = 0
@@ -39,12 +39,12 @@ async def reset_and_load(dut, rom_bytes: dict[int, int]):
     await RisingEdge(dut.clk)
 
     dut.reset.value = 0
-    dut.ce_6m.value = 1
+    dut.ce_12m.value = 1
 
 
 @cocotb.test()
 async def test_sound_mono_stereo_and_module_id(dut):
-    """Verify Slot 0 ID 0x13, on-board & stereo i8042 DACs, and mono fallback."""
+    """Verify Slot 0 ID 0x13, on-board & stereo i8042 DACs + 4-pole LPF, and mono fallback."""
     cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
     # Simple 8042 sound firmware shared by both on-board and stereo MCUs:
@@ -132,16 +132,63 @@ async def test_sound_mono_stereo_and_module_id(dut):
     await write_st(a0=0, val=0x40)
     await write_st(a0=1, val=0xFF)
 
-    for _ in range(5):
+    # Allow 4-pole reconstruction LPF (ce_12m / 32, alpha=1/32) to settle (~650 ticks = 20800 clks)
+    for _ in range(21000):
         await RisingEdge(dut.clk)
 
     al = to_s16(int(dut.audio_l.value))
     ar = to_s16(int(dut.audio_r.value))
-    assert al == 8192, f"Expected audio_l=8192, got {al}"
-    assert ar == -16320, f"Expected audio_r=-16320, got {ar}"
+    assert abs(al - 8192) <= 4, f"Expected audio_l~8192, got {al}"
+    assert abs(ar - (-16320)) <= 4, f"Expected audio_r~-16320, got {ar}"
 
     # Disable stereo module -> audio_r mirrors audio_l
     dut.stereo_en.value = 0
     for _ in range(4):
         await RisingEdge(dut.clk)
-    assert to_s16(int(dut.audio_r.value)) == 8192
+    assert to_s16(int(dut.audio_r.value)) == al
+
+
+@cocotb.test()
+async def test_sound_tdm_carrier_rejection(dut):
+    """Verify the 4-pole reconstruction LPF suppresses the ~9.6 kHz 4-voice TDM
+    switching carrier by >40 dB while preserving the low-frequency mixed voice sum."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+
+    # Firmware simulating Mindset's ~9.6 kHz TDM voice loop (~84 mcycles @ 800 kHz = 9.52 kHz):
+    #   Volume P2 = 0xFF (255)
+    #   Half-period A (~42 mcycles): P1 = 0xE0 (+96 -> +24480)
+    #   Half-period B (~42 mcycles): P1 = 0x40 (-64 -> -16320)
+    #   Expected DC average = (+24480 - 16320) / 2 = +4080, carrier p-p = 40800
+    code = [
+        0x23, 0xFF,         # 00: MOV A, #0xFF  (2 mc)
+        0x3A,               # 02: OUTL P2, A    (2 mc)
+        # loop (03):
+        0x23, 0xE0,         # 03: MOV A, #0xE0  (2 mc)
+        0x39,               # 05: OUTL P1, A    (2 mc)
+        0xB8, 0x12,         # 06: MOV R0, #18   (2 mc)
+        0xE8, 0x08,         # 08: DJNZ R0, 0x08 (36 mc) -> total high = 42 mc
+        0x23, 0x40,         # 0A: MOV A, #0x40  (2 mc)
+        0x39,               # 0C: OUTL P1, A    (2 mc)
+        0xB8, 0x11,         # 0D: MOV R0, #17   (2 mc)
+        0xE8, 0x0F,         # 0F: DJNZ R0, 0x0F (34 mc)
+        0x04, 0x03,         # 11: JMP 0x03      (2 mc)  -> total low  = 42 mc
+    ]
+    await reset_and_load(dut, {i: b for i, b in enumerate(code)})
+    dut.stereo_en.value = 0
+
+    # Settle LPF for ~600 LPF ticks (19200 ce_12m clks)
+    for _ in range(19200):
+        await RisingEdge(dut.clk)
+
+    # Measure min/max over ~3 full TDM cycles (~3800 clks)
+    samples = []
+    for _ in range(4000):
+        await RisingEdge(dut.clk)
+        samples.append(to_s16(int(dut.audio_l.value)))
+
+    avg = sum(samples) / len(samples)
+    pp = max(samples) - min(samples)
+    # Average must preserve mixed DC level (~4080 within 10%)
+    assert 3700 <= avg <= 4450, f"Unexpected mixed average: {avg:.1f}"
+    # 9.52 kHz carrier (40800 p-p raw) must be attenuated by >40 dB (<408 p-p)
+    assert pp < 400, f"TDM carrier ripple too high: p-p={pp} (min={min(samples)}, max={max(samples)})"

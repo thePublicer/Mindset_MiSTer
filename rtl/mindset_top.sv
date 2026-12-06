@@ -115,6 +115,7 @@ module mindset_top #(
     logic ce_vdp_2x;
     logic ce_pix_native;
     logic ce_syscpu;
+    logic ce_12m;
     logic ce_6m;
     logic ce_fdc;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -125,6 +126,7 @@ module mindset_top #(
         .ce_vdp_2x (ce_vdp_2x),
         .ce_pix    (ce_pix_native),
         .ce_syscpu (ce_syscpu),
+        .ce_12m    (ce_12m),
         .ce_6m     (ce_6m),
         .ce_fdc    (ce_fdc)
     );
@@ -961,7 +963,7 @@ module mindset_top #(
     mindset_sound sound (
         .clk            (clk_sys),
         .reset          (cpu_reset),
-        .ce_6m          (ce_6m),
+        .ce_12m         (ce_12m),
         .stereo_en      (stereo_en),
         .module_id_mode (module_id_mode),
         .rom_wr         (sndcpu_rom_wr),

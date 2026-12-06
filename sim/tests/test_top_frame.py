@@ -491,6 +491,6 @@ def test_sound_i8042_full_system_wav(tmp_path):
         assert nframes > 40, f"Expected >40 audio frames, got {nframes}"
         raw = wf.readframes(nframes)
         samples = struct.unpack(f"<{nframes * 2}h", raw)
-        # Last stereo sample should hold the latched DAC level (+8192, +8192 in mono fallback)
-        assert samples[-2] == 8192 and samples[-1] == 8192, f"Unexpected final PCM: {samples[-4:]}"
+        # Last stereo sample should hold the settled 4-pole LPF DAC level (~+8192, ~+8192 in mono fallback)
+        assert abs(samples[-2] - 8192) <= 4 and abs(samples[-1] - 8192) <= 4, f"Unexpected final PCM: {samples[-4:]}"
 
