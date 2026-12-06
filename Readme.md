@@ -1,23 +1,52 @@
 # 1984 Mindset Personal Computer for MiSTer FPGA
 
+<p align="center">
+  <a href="https://github.com/thePublicer/Mindset_MiSTer/actions/workflows/sim.yml">
+    <img src="https://github.com/thePublicer/Mindset_MiSTer/actions/workflows/sim.yml/badge.svg" alt="Simulation &amp; Verification" />
+  </a>
+</p>
+
+<p align="center">
+  <img src="docs/mindset_computer.jpg" alt="1984 Mindset M1001 Personal Computer with dual 5.25-inch floppy expansion unit, keyboard, and mouse" width="640" />
+  <br />
+  <em>1984 Mindset M1001 Personal Computer designed by Robert Brunner — main system unit with dual ROM cartridge bays, stacked dual 5.25" floppy expansion module, keyboard, and mouse. (Public domain, August 1984 Byte Magazine / Wikimedia Commons)</em>
+</p>
+
 MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom VDP/GCP graphics hardware + MCS-48/UPI-41 auxiliary microcontrollers + Intel `i8272A` floppy controller + IBM PC I/O trap + optional Stereo Sound & RS-232 modules), referencing MAME's `src/mame/misc/mindset.cpp` driver.
+
+## Project Status
+
+**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, keyboard, mouse, and joystick), with **33 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
+
+| Area | Status | Notes |
+| --- | :---: | --- |
+| **80186 CPU & Integrated PCB** | Verified (Sim) | Full `s80x86` 80186 ISA + PCB timers/PIC/DMA; authentic `6.000 MHz` pacing (`15`-clock `LOOP`) passes BIOS v1.7 **System Timer Test** on first boot |
+| **VDP & GCP Graphics Blitter** | Verified (Sim) | All native 200/400-line & IBM-interleaved modes, 16×9-bit palette, bit-shifted ROP blitter (incl. unaligned preload blits), optional NTSC composite artifact/gamma preview in simulator |
+| **Sound (`i8042` + Stereo Module)** | Verified (Sim) | Exact `12.000 MHz` Sound MCU clock, 4-voice TDM synthesis, multiplier-free 4-pole analog reconstruction LPF (`375 kHz`), pitch & tempo verified against real Mindset hardware recordings |
+| **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`) & Keyboard `i8749` (`6.000 MHz`); full 11×9 PS/2 keyboard matrix, PS/2 mouse, and joystick |
+| **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` (incl. Vyper Track 0 10-sector / Sector 12 copy-protection) + direct `.IMD` decoding in simulator |
+| **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC hardware trap (`0x0000–0x7FFF`) and optional Slot 1 INS8250 RS-232 serial module |
+| **Software Tested (Sim)** | Working | Mindset v1.7 BIOS POST & System Configuration utility, **MS-DOS**, and **Vyper** (1984 Synapse Software — boot, 3D/cockpit graphics, and 4-voice soundtrack) |
+| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **28 `cocotb`** unit/system tests + **5 `pytest`** end-to-end frame/audio/SDL2 tests on Linux, macOS & Windows |
+| **DE10-Nano MiSTer Build** | Pending | Quartus Prime 17.0.2 `.rbf` compilation, timing closure, and physical MiSTer FPGA hardware testing |
+| **Planned Enhancements** | Planned | ROM cartridge slots (`Cart 1` / `Cart 2`) & NVRAM cartridge persistence; broader software testing (Lumena, 4-Point Graphics, GW-BASIC, Stereo Sound & RS-232 titles) |
 
 ## Hardware Architecture
 
-- **Main CPU**: [`s80x86`](rtl/s80x86/README.md) Intel 80186-ISA SystemVerilog CPU core (full 80186 ISA including exceptions, traps, hardware errata, and undocumented `SETALC`)
+- **Main CPU**: [`s80x86`](rtl/s80x86/README.md) Intel 80186-ISA SystemVerilog CPU core (full 80186 ISA including exceptions, traps, hardware errata, signed `IMUL` CF/OF behavior, undocumented `SETALC`, and authentic `6.000 MHz` execution pacing matching real 80186 branch/`LOOP` timing)
 - **Integrated 80186 Peripheral Control Block** (`rtl/i80186_pcb.sv`): Relocatable PCB (`RELREG`), Programmable Interrupt Controller (Timers, DMA0/1, `INT0`–`INT3`), 3× 16-bit Timers (`1.5 MHz`), 2-channel bus-master DMA (`Mem`/`IO`, 8/16-bit aligned & unaligned), Chip-Selects
 - **Custom Graphics Hardware**:
   - **Video Display Processor (VDP)** (`rtl/mindset_vdp.sv`, `0x8320–0x8323`): 16×9-bit RGB palette, all native 200/400-line & IBM-layout (`0x2000`-interleaved) bitmap modes, bank switching, progressive `752×480 @ 59.94 Hz` (640×400 active window), VBlank (`INT1`) & scanline (`INT2`) interrupts
-  - **Graphics Co-Processor / Blitter (GCP)** (`rtl/mindset_gcp.sv`, `0x8300–0x8301`): Bus-master mailbox/descriptor blitter supporting Pattern Fill, Fast Word Copy, and General Bit-Shifted ROP Blit (8 ROPs, read/write masks, 1/2/4/8 bpp transparency)
+  - **Graphics Co-Processor / Blitter (GCP)** (`rtl/mindset_gcp.sv`, `0x8300–0x8301`): Bus-master mailbox/descriptor blitter supporting Pattern Fill, Fast Word Copy, and General Bit-Shifted ROP Blit (8 ROPs, read/write masks, 1/2/4/8 bpp transparency, and full unaligned preload shifting)
 - **Auxiliary Microcontrollers** (`rtl/mcs48_upi41.sv`, exact 15-clock machine cycles):
   - **System MCU** (`i8042`, `0x8280–0x8283`, `7.159 MHz`): Front-panel LEDs, Module ID mode (`P2[6]`), `INT3` (`P2[7]`), Keyboard serial RX (`T0`), FDC IRQ sense (`T1`)
-  - **On-board Sound MCU** (`i8042`, `0x82A0–0x82A3`, `6.000 MHz`) + **Optional Stereo Sound Module** (`rtl/mindset_sound.sv`, Slot 0 `0x8080–0x80BF`, ID `0x13`): Dual signed 16-bit multiplying DACs
+  - **On-board Sound MCU** (`i8042`, `0x82A0–0x82A3`, **`12.000 MHz`**) + **Optional Stereo Sound Module** (`rtl/mindset_sound.sv`, Slot 0 `0x8080–0x80BF`, ID `0x13`): Dual signed 16-bit multiplying DACs with a multiplier-free 4-pole cascaded RC analog reconstruction low-pass filter (`375 kHz` sample rate, ~`-57 dB` attenuation at the ~9.6 kHz 4-voice TDM carrier)
   - **Keyboard / Mouse / Joystick MCU** (`i8749`, `rtl/mindset_kbd.sv`, `6.000 MHz`): Full 11×9 PS/2 keyboard matrix, nibble-latched PS/2 mouse deltas/buttons, and MiSTer joystick mapping
 - **Storage & Expansion**:
-  - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VDNUM=2`, `BLKSZ=2`), auto-detecting 160/180/320/360/720 KB & 1.2/1.44 MB raw `.IMG`/`.DSK` images
+  - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VDNUM=2`, `BLKSZ=2`), auto-detecting single-sided (160/180 KB + Vyper Track 0 10-sector / Sector 12) and double-sided (320/360/720 KB, 1.2/1.44 MB) raw `.IMG`/`.DSK` images (plus direct ImageDisk `.IMD` decoding in the Verilator simulator)
   - **IBM PC Hardware I/O Trap** (`rtl/mindset_iotrap.sv`, `0x0000–0x7FFF`, `0x8040` DMA1 FIFO, `0x8048` IRQ clear)
   - **Optional RS-232 Serial Module** (`rtl/mindset_rs232.sv`, Slot 1 `0x80C0–0x80FF`, ID `0x73`/`0xF3`): INS8250-compatible UART wired to MiSTer `UART_*`
-- **Clocks** (`rtl/mindset_clocks.sv`): Single `28.636363 MHz` (`315/11 MHz` exact integer-N PLL) master clock with exact clock enables (`14.318 MHz`, `7.159 MHz`, `6.000 MHz`, `8.000 MHz`)
+- **Clocks** (`rtl/mindset_clocks.sv`): Single `28.636363 MHz` (`315/11 MHz` exact integer-N PLL) master clock with exact clock enables (`14.318 MHz`, `12.000 MHz`, `8.000 MHz`, `7.159 MHz`, `6.000 MHz`)
 - **On-Chip Memory Map** (~67% DE10-Nano M10K BRAM, zero SDRAM required):
   - `0x00000–0x3FFFF`: 256 KB System RAM
   - `0xB8000–0xBFFFF`: 32 KB Dual-Port Video RAM
@@ -56,14 +85,14 @@ open("boot.rom", "wb").write(out)
 
 The simulation and verification suite supports **Linux**, **macOS** (Apple Silicon & Intel via Homebrew), and **Windows** (native **MSYS2 UCRT64** or **WSL2**). `libpng` is auto-detected via `pkg-config` and falls back to a built-in zero-dependency PNG writer when unavailable (`USE_LIBPNG=0`).
 
-| Platform | Verilator Lint (`-Wall`) | Headless C++ Simulator (`Vmindset_top`) | End-to-End Frame & Blitter Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
+| Platform | Verilator Lint (`-Wall`) | Headless C++ Simulator (`Vmindset_top`) | End-to-End Frame, Audio & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
 | --- | :---: | :---: | :---: | :---: |
-| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes | Yes (22 tests) |
-| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes | Yes (22 tests) |
-| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes | Use WSL2\* |
-| **Windows** (WSL2) | Yes | Yes | Yes | Yes (22 tests) |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (5 tests) | Yes (28 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (5 tests) | Yes (28 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (5 tests) | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes (5 tests) | Yes (28 tests) |
 
-*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes the end-to-end 80186/VDP/GCP `pytest` frame tests.*
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 5 end-to-end 80186/VDP/GCP/Sound/SDL2 `pytest` tests.*
 
 ### Linux (Ubuntu / Debian) & Windows WSL2
 
@@ -72,7 +101,7 @@ sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 25 unit/system/frame/SDL2 tests)
+# Run full verification suite (lint + all 33 unit/system/frame/audio/SDL2 tests)
 make -C sim test
 ```
 
@@ -96,13 +125,13 @@ make -C sim test
 
 ### Interactive Real-Time SDL2 Simulator (Video, Audio & Input)
 
-When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` includes a real-time SDL2 window (`752×480` RGB24), 48 kHz stereo PCM audio output from the Mindset sound MCUs, and live keyboard, mouse, and gamepad/joystick input:
+When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` includes a real-time SDL2 window (`752×480` RGB24 with optional live NTSC composite preview), 48 kHz stereo PCM audio output from the Mindset sound MCUs, and live keyboard, mouse, and gamepad/joystick input:
 
 ```bash
 # Build simulator optimized for interactive speed (TRACE=0 disables VCD overhead)
 make -C sim clean && make -C sim sim TRACE=0
 
-# Launch real-time SDL2 window with Mindset ROMs and a boot floppy
+# Launch real-time SDL2 window with Mindset ROMs and a boot floppy (.img, .dsk, or .imd)
 # (On Windows MSYS2, run ./sim/build/Vmindset_top.exe)
 ./sim/build/Vmindset_top --gui --scale 2 \
   --bios boot.rom \
@@ -111,16 +140,20 @@ make -C sim clean && make -C sim sim TRACE=0
 
 > **Booting Floppy A (`Mindset System Configuration`)**: On power-on, the Mindset BIOS opens **Mindset System Configuration** (`Program Load Priority: 1. Cart 1 | 2. Cart 2 | 3. Disk`). Press **`Alt+F12`** (or **`Ctrl+Shift+A`** if your OS intercepts `Alt+F12`) to exit Setup and boot `dos.img` from Floppy A:.
 
-**SDL2 Options & Controls**:
+**Simulator Options & SDL2 Controls**:
 - `--gui` (or `--sdl`): Open real-time SDL2 video/audio/input window
 - `--scale <N>`: Initial integer window scale (resizable with aspect lock)
-- `--no-audio` / `--audio-rate <Hz>`: Mute/disable audio or pick sample rate (default `48000`)
+- `--composite` (or `--ntsc`) / `--ntsc-hue <deg>`: Enable optional NTSC composite color-artifact & CRT gamma preview filter (default hue `0°`)
+- `--no-stereo`: Disable the optional Slot 0 Stereo Sound Module (mirror on-board mono Sound MCU to both L/R channels)
+- `--no-audio` / `--audio-rate <Hz>`: Mute/disable live audio or select sample rate (default `48000`)
+- `--wav <out.wav>`: Record 48 kHz 16-bit stereo PCM audio output to a WAV file
 - `--mouse-grab`: Capture mouse on startup
-- `--log-fdc`: Print FDC I/O (`0x8050`–`0x8062`) and floppy sector read/write activity to stdout
+- `--floppy-a <file>` / `--floppy-b <file>`: Mount raw `.IMG`/`.DSK` or ImageDisk `.IMD` floppy images
+- `--log-io`, `--log-fdc`, `--log-pcb`, `--log-vdp`, `--log-gcp`, `--log-snd`: Print subsystem I/O and diagnostic traces to stdout
 - **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
 - **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
 - **Gamepad / Joystick**: Hot-pluggable SDL2 GameController / USB Joystick mapped to Mindset Joystick (`D-Pad` / Left Stick + `A`/`X` = Button 1, `B`/`Y` = Button 2)
-- **Simulator Hotkeys**: `Ctrl+Shift+A` (send `Alt-Reset` / `Alt+F12`), `Ctrl+Shift+F` (fullscreen), `Ctrl+Shift+M` (mute audio), `Ctrl+Shift+R` (hard reset), `Ctrl+Shift+S` (save PNG snapshot), `Ctrl+Shift+Q` (quit)
+- **Simulator Hotkeys**: `Ctrl+Shift+A` (send `Alt-Reset` / `Alt+F12`), `Ctrl+Shift+C` (toggle `NTSC` composite / `RGB` output), `Ctrl+Shift+F` (fullscreen), `Ctrl+Shift+M` (mute audio), `Ctrl+Shift+R` (hard reset), `Ctrl+Shift+S` (save PNG snapshot), `Ctrl+Shift+Q` (quit)
 
 ### Individual Targets & Headless CLI
 
@@ -128,19 +161,19 @@ make -C sim clean && make -C sim sim TRACE=0
 # Lint all RTL with Verilator (-Wall)
 make -C sim lint
 
-# Build Verilator C++ simulator (supports ROMs, floppies, SDL2 GUI, PNG screenshots, VCD traces)
+# Build Verilator C++ simulator (supports ROMs, floppies, SDL2 GUI, NTSC preview, PNG/WAV capture, VCD traces)
 make -C sim sim
 
-# Run full verification suite (lint + clocks + 80186 PCB + VDP + GCP + MCS-48/UPI-41 + Sound + Kbd + FDC + RS-232 + CPU + PNG/SDL2 frames)
+# Run full verification suite (lint + 28 cocotb unit/system tests + 5 pytest frame/audio/SDL2 tests)
 make -C sim test
 ```
 
-Running headless (e.g. for automated screenshot/VCD capture):
+Running headless (e.g. for automated screenshot, WAV audio, or VCD capture):
 ```bash
 ./sim/build/Vmindset_top \
   --bios boot.rom \
   --floppy-a dos.img \
-  --frames 60 --screenshot frame.png
+  --frames 60 --composite --screenshot frame.png --wav audio.wav
 ```
 
 ## Quartus Build (DE10-Nano)
