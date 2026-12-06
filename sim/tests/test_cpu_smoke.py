@@ -527,13 +527,17 @@ async def test_s80x86_with_phase5_mcus(dut):
     assert int(dut.led_green.value) == 0
     assert int(dut.led_red.value) == 1
 
+    # Allow 4-pole analog reconstruction LPF (~375 kHz, alpha=1/32) to settle (~1.6 ms)
+    for _ in range(45000):
+        await RisingEdge(dut.clk_sys)
+
     # Verify stereo 16-bit signed PCM audio outputs
     al = int(dut.audio_l.value)
     ar = int(dut.audio_r.value)
     al_s = al - 0x10000 if al & 0x8000 else al
     ar_s = ar - 0x10000 if ar & 0x8000 else ar
-    assert al_s == 4096, f"Expected audio_l=+4096, got {al_s}"
-    assert ar_s == -8192, f"Expected audio_r=-8192, got {ar_s}"
+    assert abs(al_s - 4096) <= 4, f"Expected audio_l~+4096, got {al_s}"
+    assert abs(ar_s - (-8192)) <= 4, f"Expected audio_r~-8192, got {ar_s}"
 
 
 def build_phase6_iotrap_fdc_rom() -> bytes:
