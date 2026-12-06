@@ -7,8 +7,12 @@
 //    --frames <N>              Stop after N completed video frames
 //    --stop-on-hlt             Stop as soon as CPU executes HLT
 //    --screenshot <out.png>    Write last captured 752x480 frame as PNG
+//    --composite               Apply NTSC composite artifact/gamma preview filter
+//    --ntsc-hue <deg>          NTSC chroma hue offset in degrees (default: 0)
+//    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV file
 //    --trace <out.vcd>         Write VCD waveform trace
 //    --log-io                  Print I/O port writes/reads to stdout
+//    --log-snd                 Print Sound i8042 MCU (0x82A0/0x8080) I/O traffic
 //============================================================================
 
 #include <algorithm>
@@ -26,6 +30,7 @@
 #include <png.h>
 #endif
 #include "Vmindset_top.h"
+#include "ntsc_composite.hpp"
 #include "verilated.h"
 #ifdef USE_TRACE
 #include "verilated_vcd_c.h"
@@ -302,6 +307,50 @@ bool write_png(const std::string &path, int w, int h, const std::vector<uint8_t>
 }
 #endif
 
+bool write_wav(const std::string &path, int sample_rate, const std::vector<int16_t> &stereo_samples) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        std::cerr << "Error: cannot open WAV output: " << path << "\n";
+        return false;
+    }
+    const uint32_t data_bytes = static_cast<uint32_t>(stereo_samples.size() * sizeof(int16_t));
+    const uint32_t riff_size  = 36U + data_bytes;
+    const uint32_t sr         = static_cast<uint32_t>(sample_rate > 0 ? sample_rate : 48000);
+    const uint32_t byte_rate  = sr * 4U; // 2 ch * 16-bit
+    auto put_u16 = [&](uint16_t v) {
+        uint8_t b[2] = {static_cast<uint8_t>(v & 0xFF), static_cast<uint8_t>((v >> 8) & 0xFF)};
+        f.write(reinterpret_cast<const char *>(b), 2);
+    };
+    auto put_u32 = [&](uint32_t v) {
+        uint8_t b[4] = {
+            static_cast<uint8_t>(v & 0xFF), static_cast<uint8_t>((v >> 8) & 0xFF),
+            static_cast<uint8_t>((v >> 16) & 0xFF), static_cast<uint8_t>((v >> 24) & 0xFF)
+        };
+        f.write(reinterpret_cast<const char *>(b), 4);
+    };
+    f.write("RIFF", 4);
+    put_u32(riff_size);
+    f.write("WAVE", 4);
+    f.write("fmt ", 4);
+    put_u32(16U);      // PCM fmt chunk size
+    put_u16(1U);       // AudioFormat = 1 (PCM)
+    put_u16(2U);       // NumChannels = 2 (stereo)
+    put_u32(sr);       // SampleRate
+    put_u32(byte_rate);// ByteRate
+    put_u16(4U);       // BlockAlign
+    put_u16(16U);      // BitsPerSample
+    f.write("data", 4);
+    put_u32(data_bytes);
+    if (data_bytes > 0) {
+        f.write(reinterpret_cast<const char *>(stereo_samples.data()), static_cast<std::streamsize>(data_bytes));
+    }
+    if (!f) {
+        std::cerr << "Error: failed writing WAV output: " << path << "\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -313,6 +362,7 @@ int main(int argc, char **argv) {
     std::string kbd_rom_path;
     std::string floppy_path[2];
     std::string screenshot_path;
+    std::string wav_path;
     std::string trace_path;
     uint64_t max_cycles = 100000;
     bool cycles_explicit = false;
@@ -323,7 +373,10 @@ int main(int argc, char **argv) {
     bool log_pcb = false;
     bool log_vdp = false;
     bool log_gcp = false;
+    bool log_snd = false;
     bool stereo_en = true;
+    bool composite_mode = false;
+    float ntsc_hue = 0.0f;
     bool gui_mode = false;
     int gui_scale = 1;
     bool enable_audio = true;
@@ -350,6 +403,10 @@ int main(int argc, char **argv) {
             floppy_path[1] = argv[++i];
         } else if (arg == "--no-stereo") {
             stereo_en = false;
+        } else if (arg == "--composite" || arg == "--ntsc") {
+            composite_mode = true;
+        } else if (arg == "--ntsc-hue" && i + 1 < argc) {
+            ntsc_hue = static_cast<float>(std::atof(argv[++i]));
         } else if (arg == "--gui" || arg == "--sdl") {
             gui_mode = true;
         } else if (arg == "--scale" && i + 1 < argc) {
@@ -367,6 +424,8 @@ int main(int argc, char **argv) {
             max_frames = std::atoi(argv[++i]);
         } else if (arg == "--screenshot" && i + 1 < argc) {
             screenshot_path = argv[++i];
+        } else if (arg == "--wav" && i + 1 < argc) {
+            wav_path = argv[++i];
         } else if (arg == "--trace" && i + 1 < argc) {
             trace_path = argv[++i];
         } else if (arg == "--stop-on-hlt") {
@@ -381,20 +440,23 @@ int main(int argc, char **argv) {
             log_vdp = true;
         } else if (arg == "--log-gcp") {
             log_gcp = true;
+        } else if (arg == "--log-snd") {
+            log_snd = true;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
-                      << "                    [--no-stereo]\n"
+                      << "                    [--no-stereo] [--composite [--ntsc-hue <deg>]]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
-                      << "                    [--screenshot <out.png>] [--trace <out.vcd>]\n"
-                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp]\n"
+                      << "                    [--screenshot <out.png>] [--wav <out.wav>] [--trace <out.vcd>]\n"
+                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd]\n"
 #ifdef USE_SDL2
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
                       << "  Right Ctrl      Release captured mouse (or Ctrl+Shift+G)\n"
                       << "  Ctrl+Shift+A    Send Mindset Alt-Reset (Alt+F12) to exit System Config & boot Disk\n"
+                      << "  Ctrl+Shift+C    Toggle NTSC composite artifact/gamma filter (NTSC / RGB)\n"
                       << "  Ctrl+Shift+F    Toggle fullscreen\n"
                       << "  Ctrl+Shift+M    Toggle audio mute\n"
                       << "  Ctrl+Shift+R    Hard reset Mindset\n"
@@ -570,7 +632,26 @@ int main(int argc, char **argv) {
 
     std::vector<uint8_t> fb(FRAME_W * FRAME_H * 3, 0);
     std::vector<uint8_t> completed_fb(FRAME_W * FRAME_H * 3, 0);
+    std::vector<uint8_t> composite_fb(FRAME_W * FRAME_H * 3, 0);
+    mindset_ntsc::CompositeFilter ntsc_filter(ntsc_hue);
     bool have_frame = false;
+
+    auto prepare_display_fb = [&](const std::vector<uint8_t> &raw) -> const std::vector<uint8_t> & {
+        if (!composite_mode) return raw;
+        ntsc_filter.apply(FRAME_W, FRAME_H, raw, composite_fb);
+        return composite_fb;
+    };
+
+    // Optional headless/GUI stereo WAV recorder (exact 28.636363 MHz -> audio_rate Hz decimation)
+    const bool record_wav = !wav_path.empty();
+    const int wav_rate = (audio_rate > 0) ? audio_rate : 48000;
+    constexpr uint64_t CLK_SYS_NUM = 315000000ULL;
+    constexpr uint64_t CLK_SYS_DEN = 11ULL;
+    uint64_t wav_phase = 0;
+    int64_t wav_sum_l = 0;
+    int64_t wav_sum_r = 0;
+    int64_t wav_sum_n = 0;
+    std::vector<int16_t> wav_samples;
 
     int px = 0;
     int py = 0;
@@ -626,11 +707,17 @@ int main(int argc, char **argv) {
                         sdl.inject_ps2_key(0x011, false);
                     }
                 }
+                if (sdl.composite_toggle_requested) {
+                    sdl.composite_toggle_requested = false;
+                    composite_mode = !composite_mode;
+                    std::printf("Video mode: %s\n", composite_mode ? "NTSC Composite" : "RGB");
+                    sdl.present_frame(prepare_display_fb(have_frame ? completed_fb : fb), false);
+                }
                 if (sdl.screenshot_requested) {
                     sdl.screenshot_requested = false;
                     char snap_name[64];
                     std::snprintf(snap_name, sizeof(snap_name), "mindset_snap_%04d.png", snap_index++);
-                    const auto &out_fb = have_frame ? completed_fb : fb;
+                    const auto &out_fb = prepare_display_fb(have_frame ? completed_fb : fb);
                     if (write_png(snap_name, FRAME_W, FRAME_H, out_fb)) {
                         std::printf("Saved screenshot: %s\n", snap_name);
                     }
@@ -654,12 +741,13 @@ int main(int argc, char **argv) {
 
             if ((cycles & 0xFFFFULL) == 0) {
                 if (sdl.should_present_periodic(50)) {
-                    sdl.present_frame(have_frame ? completed_fb : fb, false);
+                    sdl.present_frame(prepare_display_fb(have_frame ? completed_fb : fb), false);
                 }
                 sdl.update_title_if_due(
                     cycles,
                     top.led_red != 0, top.led_yellow != 0, top.led_green != 0,
-                    top.led_fdd0 != 0, top.led_fdd1 != 0
+                    top.led_fdd0 != 0, top.led_fdd1 != 0,
+                    composite_mode
                 );
             }
         }
@@ -726,18 +814,33 @@ int main(int argc, char **argv) {
                                 static_cast<int16_t>(top.audio_r));
         }
 #endif
+        if (record_wav) {
+            wav_sum_l += static_cast<int16_t>(top.audio_l);
+            wav_sum_r += static_cast<int16_t>(top.audio_r);
+            wav_sum_n++;
+            wav_phase += static_cast<uint64_t>(wav_rate) * CLK_SYS_DEN;
+            if (wav_phase >= CLK_SYS_NUM) {
+                wav_phase -= CLK_SYS_NUM;
+                wav_samples.push_back(static_cast<int16_t>(wav_sum_l / wav_sum_n));
+                wav_samples.push_back(static_cast<int16_t>(wav_sum_r / wav_sum_n));
+                wav_sum_l = 0;
+                wav_sum_r = 0;
+                wav_sum_n = 0;
+            }
+        }
 
-        if (log_io || log_fdc || log_pcb || log_vdp) {
+        if (log_io || log_fdc || log_pcb || log_vdp || log_snd) {
             uint16_t addr = top.dbg_last_io_addr;
             bool is_fdc = (addr >= 0x8050 && addr <= 0x8063);
             bool is_pcb = (addr >= 0xFF00);
             bool is_vdp = (addr >= 0x8320 && addr <= 0x8323);
-            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp))) {
+            bool is_snd = ((addr >= 0x82A0 && addr <= 0x82A3) || (addr >= 0x8080 && addr <= 0x80BF));
+            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp) || (log_snd && is_snd))) {
                 std::printf("[cyc %llu] %s WR [%04X] = %04X\n",
                             static_cast<unsigned long long>(cycles),
-                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : "IO")),
+                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : (is_snd ? "SND" : "IO"))),
                             addr, top.dbg_last_io_data);
-            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb))) {
+            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb) || (log_snd && is_snd))) {
                 if (is_pcb) {
                     std::printf("[cyc %llu] PCB RD [%04X] -> %04X\n",
                                 static_cast<unsigned long long>(cycles),
@@ -745,7 +848,7 @@ int main(int argc, char **argv) {
                 } else {
                     std::printf("[cyc %llu] %s RD [%04X]\n",
                                 static_cast<unsigned long long>(cycles),
-                                is_fdc ? "FDC" : "IO",
+                                is_fdc ? "FDC" : (is_snd ? "SND" : "IO"),
                                 addr);
                 }
             }
@@ -762,7 +865,7 @@ int main(int argc, char **argv) {
                     frames_done++;
 #ifdef USE_SDL2
                     if (gui_mode) {
-                        sdl.present_frame(completed_fb, true);
+                        sdl.present_frame(prepare_display_fb(completed_fb), true);
                     }
 #endif
                 }
@@ -802,15 +905,27 @@ int main(int argc, char **argv) {
 #endif
 
     if (!screenshot_path.empty()) {
-        const auto &out_fb = have_frame ? completed_fb : fb;
+        const auto &out_fb = prepare_display_fb(have_frame ? completed_fb : fb);
         if (!write_png(screenshot_path, FRAME_W, FRAME_H, out_fb)) {
 #ifdef USE_TRACE
             if (tfp) { tfp->close(); delete tfp; }
 #endif
             return 1;
         }
-        std::printf("Saved screenshot: %s (%dx%d, frames=%d)\n",
-                    screenshot_path.c_str(), FRAME_W, FRAME_H, frames_done);
+        std::printf("Saved screenshot: %s (%dx%d, %s, frames=%d)\n",
+                    screenshot_path.c_str(), FRAME_W, FRAME_H,
+                    composite_mode ? "NTSC" : "RGB", frames_done);
+    }
+
+    if (record_wav) {
+        if (!write_wav(wav_path, wav_rate, wav_samples)) {
+#ifdef USE_TRACE
+            if (tfp) { tfp->close(); delete tfp; }
+#endif
+            return 1;
+        }
+        std::printf("Saved audio WAV: %s (%zu stereo frames @ %d Hz)\n",
+                    wav_path.c_str(), wav_samples.size() / 2U, wav_rate);
     }
 
 #ifdef USE_TRACE

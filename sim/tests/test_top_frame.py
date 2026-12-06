@@ -317,3 +317,180 @@ def test_sdl2_gui_mode(tmp_path):
         )
         assert res.returncode != 0
         assert "without SDL2" in res.stderr
+
+
+def build_vyper_dither_rom() -> bytes:
+    """Assemble a 32 KB BIOS ROM that loads Vyper's palette (green border,
+    dark olive pal[1], white pal[5]) at dx=51, dy=37 and fills 320x200 4bpp
+    VRAM with alternating white/olive 1-pixel stripes (0x5151)."""
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+
+    def out16(port: int, val: int):
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB8]) + struct.pack("<H", val))
+        code.extend(bytes([0xEF]))
+
+    out16(0x8322, 0x0151)
+    poll_loop = len(code)
+    code.extend(bytes([0xBA]) + struct.pack("<H", 0x8320))
+    code.extend(bytes([0xED]))
+    code.extend(bytes([0xA9, 0x80, 0x00]))
+    code.extend(bytes([0x74, (poll_loop - (len(code) + 2)) & 0xFF]))
+
+    out16(0x8320, 0x0000)
+    out16(0x8322, 0x0154)
+    pal = [(0, 0, 0)] * 16
+    pal[0] = (4, 1, 7)  # sky purple
+    pal[1] = (2, 2, 1)  # dark olive
+    pal[4] = (6, 2, 4)  # pink
+    pal[5] = (7, 6, 7)  # white
+    pal[15] = (0, 4, 0) # green border
+    for r3, g3, b3 in pal:
+        out16(0x8320, pal_word(r3, g3, b3))
+
+    out16(0x8322, 0x0151)
+    out16(0x8320, 15 << 8)
+    out16(0x8322, 0x0150)
+    out16(0x8320, (7 << 12) | (7 << 8))  # dx=51, dy=37
+
+    # Fill VRAM with sw(0x5151) -> alternating white(5) and olive(1) 320px columns
+    code.extend(bytes([
+        0xB8, 0x00, 0xB8,       # mov ax, 0xB800
+        0x8E, 0xC0,             # mov es, ax
+        0x31, 0xFF,             # xor di, di
+        0xB9, 0x00, 0x3E,       # mov cx, 15872
+        0xB8, 0x51, 0x51,       # mov ax, 0x5151
+        0xFC,                   # cld
+        0xF3, 0xAB,             # rep stosw
+        0xF4,                   # hlt
+    ]))
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+def test_ntsc_composite_preview(tmp_path):
+    """Verify --composite converts Vyper's 1-pixel alternating white/olive stripes
+    into a smooth solid green NTSC artifact color and darkens the border via CRT gamma."""
+    bios_path = tmp_path / "vyper_dither.rom"
+    png_path = tmp_path / "frame_ntsc.png"
+    bios_path.write_bytes(build_vyper_dither_rom())
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--composite",
+            "--frames", "2",
+            "--screenshot", str(png_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "NTSC" in res.stdout, res.stdout
+    img = Image.open(png_path)
+    assert img.size == (752, 480)
+
+    # Border (0, 146, 0) should be darkened by CRT gamma to deep green (~0, 74, 0)
+    br, bg, bb = img.getpixel((10, 10))
+    assert br == 0 and 55 <= bg <= 95 and bb == 0, f"Unexpected composite border: {(br, bg, bb)}"
+
+    # Interior 320px alternating white/olive pixels should blend into uniform green artifact color
+    samples = [img.getpixel((120 + dx, 120)) for dx in range(4)]
+    for r, g, b in samples:
+        assert g > 130 and r < 55 and b < 15, f"Expected green NTSC artifact, got {samples}"
+    # Verify exact-null FIR suppresses 4-sample subcarrier ripple (zero vertical stripes)
+    for ch in range(3):
+        vals = [s[ch] for s in samples]
+        assert max(vals) - min(vals) <= 2, f"Visible subcarrier ripple in channel {ch}: {samples}"
+
+
+def test_sound_i8042_full_system_wav(tmp_path):
+    """End-to-end Sound i8042 MCU test through s80x86 -> 0x82A0-0x82A3 -> mcs48_upi41 ->
+    multiplying DAC -> --wav stereo PCM recording and --log-snd I/O tracing."""
+    import wave
+
+    # 2 KB i8042 sound MCU firmware:
+    #   Wait for host command/data bytes via JNIBF -> IN A, DBB:
+    #     F1=1 (0x82A2 CMD):  OUTL P2, A (volume)
+    #     F1=0 (0x82A0 DATA): OUTL P1, A (waveform)
+    #     Echo A back via OUT DBB, A
+    snd_code = bytes([
+        0xD6, 0x00,         # 00: JNIBF 0x00
+        0x22,               # 02: IN A, DBB
+        0x76, 0x08,         # 03: JF1 0x08
+        0x39,               # 05: OUTL P1, A
+        0x04, 0x09,         # 06: JMP 0x09
+        0x3A,               # 08: OUTL P2, A
+        0x02,               # 09: OUT DBB, A
+        0x04, 0x00,         # 0A: JMP 0x00
+    ])
+    snd_rom = snd_code.ljust(2048, b"\x00")
+    snd_path = tmp_path / "snd_test.bin"
+    snd_path.write_bytes(snd_rom)
+
+    # 80186 BIOS ROM: write P1=0xC0 (+64) via 0x82A0, wait OBF & read echo,
+    # write P2=0x80 (128) via 0x82A2, wait OBF & read echo, then HLT.
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+
+    def send_snd(port: int, val: int):
+        # Poll IBF (bit 1 of 0x82A2) == 0
+        ibf_loop = len(code)
+        code.extend(bytes([0xBA]) + struct.pack("<H", 0x82A2))
+        code.extend(bytes([0xEC, 0xA8, 0x02]))  # in al, dx; test al, 2
+        code.extend(bytes([0x75, (ibf_loop - (len(code) + 2)) & 0xFF]))
+        # Write byte to port
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB0, val, 0xEE]))   # mov al, val; out dx, al
+        # Poll OBF (bit 0 of 0x82A2) == 1
+        obf_loop = len(code)
+        code.extend(bytes([0xBA]) + struct.pack("<H", 0x82A2))
+        code.extend(bytes([0xEC, 0xA8, 0x01]))  # in al, dx; test al, 1
+        code.extend(bytes([0x74, (obf_loop - (len(code) + 2)) & 0xFF]))
+        # Read echo byte from 0x82A0
+        code.extend(bytes([0xBA]) + struct.pack("<H", 0x82A0))
+        code.extend(bytes([0xEC]))              # in al, dx
+
+    send_snd(0x82A0, 0xC0)  # wave = +64
+    send_snd(0x82A2, 0x80)  # vol  = 128 -> DAC = +64 * 128 = +8192
+    code.append(0xF4)       # hlt
+
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "snd_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+    wav_path = tmp_path / "snd_out.wav"
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--snd-rom", str(snd_path),
+            "--no-stereo",
+            "--cycles", "50000",
+            "--wav", str(wav_path),
+            "--log-snd",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "SND WR [82A0]" in res.stdout and "SND WR [82A2]" in res.stdout, res.stdout
+    assert wav_path.exists()
+
+    with wave.open(str(wav_path), "rb") as wf:
+        assert wf.getnchannels() == 2
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 48000
+        nframes = wf.getnframes()
+        assert nframes > 40, f"Expected >40 audio frames, got {nframes}"
+        raw = wf.readframes(nframes)
+        samples = struct.unpack(f"<{nframes * 2}h", raw)
+        # Last stereo sample should hold the latched DAC level (+8192, +8192 in mono fallback)
+        assert samples[-2] == 8192 and samples[-1] == 8192, f"Unexpected final PCM: {samples[-4:]}"
+

@@ -148,6 +148,7 @@ public:
     bool reset_requested = false;
     bool alt_reset_requested = false;
     bool screenshot_requested = false;
+    bool composite_toggle_requested = false;
     bool audio_muted = false;
 
     void inject_ps2_key(uint16_t code9, bool pressed) {
@@ -355,6 +356,9 @@ public:
                         } else if (sc == SDL_SCANCODE_A) {
                             alt_reset_requested = true;
                             break;
+                        } else if (sc == SDL_SCANCODE_C) {
+                            composite_toggle_requested = true;
+                            break;
                         } else if (sc == SDL_SCANCODE_S) {
                             screenshot_requested = true;
                             break;
@@ -502,7 +506,8 @@ public:
         return j;
     }
 
-    void update_title_if_due(uint64_t total_cycles, bool led_r, bool led_y, bool led_g, bool fdd0, bool fdd1) {
+    void update_title_if_due(uint64_t total_cycles, bool led_r, bool led_y, bool led_g, bool fdd0, bool fdd1,
+                             bool composite_mode = false) {
         if (!window_) return;
         uint32_t now = SDL_GetTicks();
         uint32_t dt = now - last_title_ms_;
@@ -515,8 +520,9 @@ public:
         char title[256];
         std::snprintf(
             title, sizeof(title),
-            "Mindset PC | %.1f FPS | %.2f MHz | LED:%c%c%c FD:%c%c | %s | %s",
+            "Mindset PC | %.1f FPS | %.2f MHz | %s | LED:%c%c%c FD:%c%c | %s | %s",
             fps, mhz,
+            composite_mode ? "NTSC" : "RGB",
             led_r ? 'R' : '-', led_y ? 'Y' : '-', led_g ? 'G' : '-',
             fdd0 ? 'A' : '-', fdd1 ? 'B' : '-',
             (audio_dev_ == 0) ? "NoAudio" : (audio_muted ? "Muted" : "Audio"),
