@@ -439,3 +439,93 @@ async def test_fdc_single_sided_vyper_geometry(dut):
     assert s[0] == (360 & 0xFF) and s[1] == (360 >> 8)
 
 
+@cocotb.test()
+async def test_fdc_chess70_highbit_track0_sectors(dut):
+    """Verify Odesta Chess 7.0 160 KB (40x1x8) Track 0 high-bit sector IDs (0x82..0x83 -> LBAs 1..2)."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+    await reset_fdc(dut)
+
+    # 160 KB (40x1x8 = 320 sectors)
+    disk0 = bytearray(163840)
+    for lba in range(320):
+        disk0[lba * 512 + 0] = lba & 0xFF
+        disk0[lba * 512 + 1] = (lba >> 8) & 0xFF
+        disk0[lba * 512 + 511] = (lba ^ 0x5A) & 0xFF
+    disks = [disk0, bytearray(163840)]
+
+    await mount_disk(dut, drive=0, size_bytes=len(disk0), readonly=True)
+
+    # Exact Chess 7.0 boot loader command: READ DATA C=0, H=0, R=0x82, N=2, EOT=8, 2 sectors (1024 B)
+    await send_cmd(dut, [0x0F, 0x00, 0])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    await read_result(dut, 2)
+    await clear_irq(dut)
+
+    await write_dma_cnt(dut, 1023)
+    await send_cmd(dut, [0x66, 0x00, 0, 0, 0x82, 2, 8, 0x2A, 0xFF])
+    out = bytearray()
+    for _ in range(8000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            val = int(dut.dma_rdata.value)
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+            await RisingEdge(dut.clk)
+            out.append(val)
+            if len(out) == 1024:
+                break
+        else:
+            await RisingEdge(dut.clk)
+    assert len(out) == 1024, f"Expected 1024 bytes for R=0x82..0x83, got {len(out)}"
+    assert out[0] == 1 and out[511] == (1 ^ 0x5A), "R=0x82 must map to LBA 1"
+    assert out[512] == 2 and out[1023] == (2 ^ 0x5A), "R=0x83 must map to LBA 2"
+
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 0, 0, 0x84, 2], f"Expected R=0x84 normal result, got {res}"
+    await clear_irq(dut)
+
+    # Normal Track 0 Sector 4 -> LBA 3
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x00, 0, 0, 4, 2, 8, 0x2A, 0xFF])
+    s4 = bytearray()
+    for _ in range(4000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            val = int(dut.dma_rdata.value)
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+            await RisingEdge(dut.clk)
+            s4.append(val)
+            if len(s4) == 512:
+                break
+        else:
+            await RisingEdge(dut.clk)
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 0, 0, 5, 2], f"Expected T0 R=4 result, got {res}"
+    assert s4[0] == 3 and s4[511] == (3 ^ 0x5A), "T0 R=4 must map to LBA 3"
+    await clear_irq(dut)
+
+    # Out-of-range Track 0 high-bit IDs (0x80 and 0x89) must still fail with ND
+    for bad_r in (0x80, 0x89):
+        await send_cmd(dut, [0x66, 0x00, 0, 0, bad_r, 2, 8, 0x2A, 0xFF])
+        await wait_fdc_int(dut)
+        res = await read_result(dut, 7)
+        assert res[0] == 0x40 and res[1] == 0x04, f"Expected ND for R=0x{bad_r:02X}, got {res}"
+        await clear_irq(dut)
+
+    # High-bit sector ID on Track 1 (C=1, R=0x82) must NOT be accepted
+    await send_cmd(dut, [0x0F, 0x00, 1])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    await read_result(dut, 2)
+    await clear_irq(dut)
+    await send_cmd(dut, [0x66, 0x00, 1, 0, 0x82, 2, 8, 0x2A, 0xFF])
+    await wait_fdc_int(dut)
+    res = await read_result(dut, 7)
+    assert res[0] == 0x40 and res[1] == 0x04, f"Expected ND for C=1 R=0x82, got {res}"
+    await clear_irq(dut)

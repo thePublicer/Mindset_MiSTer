@@ -288,9 +288,11 @@ module i8272_fdc #(
     endfunction
 
     // Helper: check if (C, H, R) exists on the mounted drive geometry.
-    // Mindset Vyper's single-sided format (drv_trk0_spt10=1) has 10 sectors on
-    // Track 0 numbered 1..9, 12 (0x0C) — with R=12 (or sequential R=10) stored
-    // in the 10th Track-0 slot (LBA 9).
+    // - Mindset Vyper's single-sided format (drv_trk0_spt10=1) has 10 sectors on
+    //   Track 0 numbered 1..9, 12 (0x0C) — with R=12 (or sequential R=10) stored
+    //   in the 10th Track-0 slot (LBA 9).
+    // - Mindset Odesta Chess 7.0 (160 KB, 40x1x8) formats Track 0 with high-bit
+    //   copy-protection sector IDs 0x82..0x83 (slots 2..3 -> LBAs 1..2).
     function automatic logic is_sec_valid(
         input logic [7:0] c,
         input logic [7:0] h,
@@ -301,18 +303,23 @@ module i8272_fdc #(
         input logic       t0_s10
     );
         logic       t0_c0h0;
+        logic       t0_highbit;
         logic [7:0] max_r;
-        t0_c0h0 = t0_s10 && (c == 8'd0) && (h == 8'd0);
-        max_r   = t0_c0h0 ? 8'd10 : {3'd0, s_cnt};
-        if ((c >= c_cnt) || (h >= {6'd0, h_cnt}) || (r == 8'd0))
+        logic [7:0] r_eff;
+        t0_c0h0    = t0_s10 && (c == 8'd0) && (h == 8'd0);
+        t0_highbit = (c == 8'd0) && (h == 8'd0) && (h_cnt == 2'd1) && (s_cnt == 5'd8) && r[7];
+        max_r      = t0_c0h0 ? 8'd10 : {3'd0, s_cnt};
+        r_eff      = t0_highbit ? {1'b0, r[6:0]} : r;
+        if ((c >= c_cnt) || (h >= {6'd0, h_cnt}) || (r_eff == 8'd0))
             return 1'b0;
-        if ((r <= max_r) || (t0_c0h0 && (r == 8'd12)))
+        if ((r_eff <= max_r) || (t0_c0h0 && (r == 8'd12)))
             return 1'b1;
         return 1'b0;
     endfunction
 
     // Compute LBA = ((C * heads + H) * spt) + sec_ofs [+ 1 for tracks > 0 when T0 has 10 sectors]
     // On Mindset Vyper (t0_s10=1), Track 0 sectors are numbered 1..9, 12 (0x0C) so R=12 maps to LBA 9.
+    // On Mindset Odesta Chess 7.0 (160 KB 40x1x8), Track 0 high-bit IDs (0x82..0x83) map to LBAs 1..2.
     logic [31:0] calc_lba;
     always_comb begin
         logic [15:0] track_idx;
@@ -321,11 +328,15 @@ module i8272_fdc #(
         logic [1:0]  h_cnt;
         logic [4:0]  s_cnt;
         logic        t0_s10;
+        logic        t0_highbit;
+        logic [7:0]  r_eff;
         h_cnt      = cur_us[0] ? drv_heads[1]      : drv_heads[0];
         s_cnt      = cur_us[0] ? drv_spt[1]        : drv_spt[0];
         t0_s10     = cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
         track_idx  = ({8'd0, cur_c} * {14'd0, h_cnt}) + {8'd0, cur_h};
-        sec_ofs    = (t0_s10 && (track_idx == 16'd0) && (cur_r == 8'd12)) ? 8'd9 : (cur_r - 8'd1);
+        t0_highbit = (track_idx == 16'd0) && (h_cnt == 2'd1) && (s_cnt == 5'd8) && cur_r[7];
+        r_eff      = t0_highbit ? {1'b0, cur_r[6:0]} : cur_r;
+        sec_ofs    = (t0_s10 && (track_idx == 16'd0) && (cur_r == 8'd12)) ? 8'd9 : (r_eff - 8'd1);
         sec_linear = (track_idx * {11'd0, s_cnt}) + {8'd0, sec_ofs};
         if (t0_s10 && (track_idx != 16'd0))
             sec_linear = sec_linear + 16'd1;

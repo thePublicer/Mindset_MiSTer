@@ -161,9 +161,15 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     for (const auto &s : sectors) {
         if (s.sec == 0) continue;
         size_t track_idx = static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head);
+        uint8_t sec_id = s.sec;
+        // High-bit copy-protection sector IDs (e.g. Odesta Chess 7.0 Track 0: 0x82, 0x83 -> slots 2, 3)
+        if ((sec_id & 0x80) && (sec_id & 0x7F) >= 1 && (sec_id & 0x7F) <= spt)
+            sec_id &= 0x7F;
+        size_t max_track_secs = (vyper_t0_10 && track_idx == 0) ? 10ULL : static_cast<size_t>(spt);
         size_t sec_ofs = (vyper_t0_10 && track_idx == 0 && s.sec == 12)
                          ? 9ULL
-                         : static_cast<size_t>(s.sec - 1);
+                         : static_cast<size_t>(sec_id - 1);
+        if (sec_ofs >= max_track_secs) continue;
         size_t lba = track_idx * static_cast<size_t>(spt) + sec_ofs;
         if (vyper_t0_10 && track_idx > 0) lba += 1;
         size_t dst = lba * 512ULL;
@@ -171,6 +177,28 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
             size_t n = std::min<size_t>(512ULL, std::min(s.data.size(), raw.size() - dst));
             std::copy_n(s.data.begin(), n, raw.begin() + static_cast<ptrdiff_t>(dst));
         }
+    }
+    return true;
+}
+
+// Dave Dunfield's IMDU /B converts CHESS.IMD to raw 160 KB CHESS.IMG by sorting
+// Track 0 sectors numerically by ID: [0x01, 0x04, 0x05, 0x06, 0x07, 0x08, 0x82, 0x83].
+// Detect that exact layout and restore physical Track 0 order [0x01, 0x82, 0x83, 0x04..0x08].
+bool normalize_imdu_chess_img(std::vector<uint8_t> &raw) {
+    if (raw.size() != 163840ULL) return false;
+    static constexpr uint8_t kBootSig[7]   = {'C', 'h', 'e', 's', 's', ' ', '7'};
+    static constexpr uint8_t kXorCx80[4]   = {0x81, 0xF1, 0x80, 0x00};
+    static constexpr uint8_t kLoaderPro[6] = {0x0E, 0x1F, 0x88, 0x1E, 0x49, 0x00};
+    if (std::memcmp(&raw[2], kBootSig, sizeof(kBootSig)) != 0) return false;
+    if (std::memcmp(&raw[0x73], kXorCx80, sizeof(kXorCx80)) != 0) return false;
+    if (std::memcmp(&raw[6 * 512], kLoaderPro, sizeof(kLoaderPro)) != 0) return false;
+    if (std::memcmp(&raw[1 * 512], kLoaderPro, sizeof(kLoaderPro)) == 0) return false;
+
+    std::vector<uint8_t> orig(raw.begin(), raw.begin() + 8 * 512);
+    static constexpr size_t kOrder[8] = {0, 6, 7, 1, 2, 3, 4, 5};
+    for (size_t dst = 0; dst < 8; ++dst) {
+        std::copy_n(orig.begin() + static_cast<ptrdiff_t>(kOrder[dst] * 512),
+                    512, raw.begin() + static_cast<ptrdiff_t>(dst * 512));
     }
     return true;
 }
@@ -508,10 +536,15 @@ int main(int argc, char **argv) {
             std::vector<uint8_t> raw_in;
             if (!read_file(floppy_path[d], raw_in)) return 1;
             bool was_imd = decode_imd_to_raw(raw_in, floppy_data[d]);
-            if (!was_imd) floppy_data[d] = std::move(raw_in);
-            std::printf("Mounted Floppy %c: %s (%zu bytes%s, %s)\n",
+            bool was_imdu_chess = false;
+            if (!was_imd) {
+                floppy_data[d] = std::move(raw_in);
+                was_imdu_chess = normalize_imdu_chess_img(floppy_data[d]);
+            }
+            std::printf("Mounted Floppy %c: %s (%zu bytes%s%s, %s)\n",
                         'A' + d, floppy_path[d].c_str(), floppy_data[d].size(),
                         was_imd ? " decoded from IMD" : "",
+                        was_imdu_chess ? " normalized IMDU-sorted Chess 7.0 Track 0" : "",
                         describe_floppy_geom(floppy_data[d].size()));
         }
     }
