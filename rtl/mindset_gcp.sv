@@ -222,18 +222,17 @@ module mindset_gcp (
     logic [15:0] src_cadr;
     logic [15:0] dst_cadr;
     logic [15:0] tmp_word;
-    logic [15:0] srcs_lo;
+    logic [15:0] prev_src;
     logic [15:0] src_shifted;
     logic [15:0] swmask, mwmask, ewmask, cmask;
     logic        preload;
-    logic [4:0]  src_do_sft;
-    logic [4:0]  dst_do_sft;
+    logic [3:0]  shift_r;
     logic [15:0] done_status;
 
     // Combinational setup calculations for General Blit (computed in ST_BLIT_DISPATCH)
     logic [15:0] calc_awmask, calc_swmask, calc_mwmask, calc_ewmask;
     logic        calc_preload;
-    logic [4:0]  calc_src_do_sft, calc_dst_do_sft;
+    logic [3:0]  calc_shift_r;
     logic [15:0] calc_gen_nw, calc_fast_nw;
 
     always_comb begin
@@ -261,9 +260,12 @@ module mindset_gcp (
             calc_ewmask = (~low_mask(end_k)) & calc_awmask;
         end
 
-        calc_preload    = (dst_sft > src_sft);
-        calc_src_do_sft = 5'd15 - {1'b0, src_sft[3:0]};
-        calc_dst_do_sft = (calc_preload ? 5'd31 : 5'd15) - {1'b0, dst_sft[3:0]};
+        // 4-bit unsigned (src_sft - dst_sft):
+        //   dst_sft <= src_sft (preload=0): shift right {prev_src, cur_src} by (src_sft - dst_sft)
+        //   dst_sft >  src_sft (preload=1): shift right {prev_src, cur_src} by (16 + src_sft - dst_sft)
+        // Avoids MAME's 32-bit right-shift truncation when preload=1 and dst_sft < 15.
+        calc_preload = (dst_sft > src_sft);
+        calc_shift_r = src_sft[3:0] - dst_sft[3:0];
 
         gen_bits    = {1'b0, width} + {13'd0, (4'd15 - dst_sft[3:0])} + 17'd15;
         calc_gen_nw = {3'd0, gen_bits[16:4]};
@@ -389,15 +391,14 @@ module mindset_gcp (
             src_cadr    <= 16'h0000;
             dst_cadr    <= 16'h0000;
             tmp_word    <= 16'h0000;
-            srcs_lo     <= 16'h0000;
+            prev_src    <= 16'h0000;
             src_shifted <= 16'h0000;
             swmask      <= 16'h0000;
             mwmask      <= 16'h0000;
             ewmask      <= 16'h0000;
             cmask       <= 16'h0000;
             preload     <= 1'b0;
-            src_do_sft  <= 5'd0;
-            dst_do_sft  <= 5'd0;
+            shift_r     <= 4'd0;
             done_status <= 16'h0000;
         end else begin
             io_ack <= 1'b0;
@@ -501,8 +502,7 @@ module mindset_gcp (
                             mwmask     <= calc_mwmask;
                             ewmask     <= calc_ewmask;
                             preload    <= calc_preload;
-                            src_do_sft <= calc_src_do_sft;
-                            dst_do_sft <= calc_dst_do_sft;
+                            shift_r    <= calc_shift_r;
                             nw_total   <= calc_gen_nw;
                             row_cnt    <= height;
                             state      <= ST_GEN_ROW_INIT;
@@ -565,17 +565,13 @@ module mindset_gcp (
                     dst_cadr <= dst_adr;
                     cmask    <= swmask;
                     word_cnt <= nw_total;
-                    srcs_lo  <= 16'h0000;
+                    prev_src <= 16'h0000;
                     state    <= preload ? ST_GEN_PRELOAD : ST_GEN_RD_SRC;
                 end
 
                 ST_GEN_PRELOAD: begin
                     if (op_done) begin
-                        /* verilator lint_off UNUSEDSIGNAL */
-                        logic [31:0] pre_sft;
-                        /* verilator lint_on UNUSEDSIGNAL */
-                        pre_sft = {16'd0, sw16(op_rdata)} << src_do_sft;
-                        srcs_lo <= pre_sft[15:0];
+                        prev_src <= sw16(op_rdata);
                         if (mode[8])
                             src_cadr <= src_cadr + 16'd2;
                         state <= ST_GEN_RD_SRC;
@@ -584,13 +580,13 @@ module mindset_gcp (
 
                 ST_GEN_RD_SRC: begin
                     if (op_done) begin
-                        logic [31:0] srcs_next;
+                        logic [15:0] cur_src;
                         /* verilator lint_off UNUSEDSIGNAL */
                         logic [31:0] shifted;
                         /* verilator lint_on UNUSEDSIGNAL */
-                        srcs_next   = {srcs_lo, 16'd0} | ({16'd0, sw16(op_rdata)} << src_do_sft);
-                        shifted     = srcs_next >> dst_do_sft;
-                        srcs_lo     <= srcs_next[15:0];
+                        cur_src     = sw16(op_rdata);
+                        shifted     = {prev_src, cur_src} >> shift_r;
+                        prev_src    <= cur_src;
                         src_shifted <= shifted[15:0] & rmask;
                         state       <= ST_GEN_RD_DST;
                     end

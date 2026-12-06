@@ -26,7 +26,8 @@ def write_word(mem: bytearray, addr: int, val: int):
 
 
 def mame_gcp_oracle(mem: bytearray):
-    """Exact Python translation of MAME mindset_state::gcp_w() and blit()."""
+    """Reference Mindset GCP model (based on MAME mindset_state::gcp_w/blit,
+    with the 32-bit right-shift truncation bug fixed when preload=1 and dst_sft<15)."""
     packet_seg = sw16(read_word(mem, 0xBFD7A))
     packet_adr = sw16(read_word(mem, 0xBFD78))
     global_mode = sw16(read_word(mem, 0xBFD76))
@@ -78,8 +79,7 @@ def mame_gcp_oracle(mem: bytearray):
                 ewmask = (~msk((dst_sft - width + 1) & 15) & 0xFFFF) & awmask
 
             preload = dst_sft > src_sft
-            src_do_sft = 15 - src_sft
-            dst_do_sft = (31 if preload else 15) - dst_sft
+            shift_r = (src_sft - dst_sft) & 0xF
             nw = ((width + (15 - dst_sft)) + 15) >> 4
 
             for _ in range(height):
@@ -87,15 +87,15 @@ def mame_gcp_oracle(mem: bytearray):
                 dst_cadr = dst_adr
                 cmask = swmask
                 nw1 = nw
-                srcs = 0
+                prev_src = 0
                 if preload:
-                    srcs = (sw16(read_word(mem, (src_seg << 4) + src_cadr)) << src_do_sft) & 0xFFFFFFFF
+                    prev_src = sw16(read_word(mem, (src_seg << 4) + src_cadr))
                     if mode & 0x100:
                         src_cadr = (src_cadr + 2) & 0xFFFF
                 while nw1:
-                    srcs = (((srcs << 16) & 0xFFFFFFFF) |
-                            ((sw16(read_word(mem, (src_seg << 4) + src_cadr)) << src_do_sft) & 0xFFFFFFFF))
-                    src = ((srcs >> dst_do_sft) & 0xFFFF) & rmask
+                    cur_src = sw16(read_word(mem, (src_seg << 4) + src_cadr))
+                    src = ((((prev_src << 16) | cur_src) >> shift_r) & 0xFFFF) & rmask
+                    prev_src = cur_src
                     dst = sw16(read_word(mem, (dst_seg << 4) + dst_cadr))
                     if rop == 0:
                         res = src
@@ -347,3 +347,121 @@ async def test_gcp_randomized_vs_mame_oracle(dut):
         mame_gcp_oracle(ref)
         await run_gcp_blit(dut, mem)
         assert mem == ref, f"Mismatch on fuzz trial {trial}: {fields}"
+
+
+def bitstream_copy_oracle(mem: bytearray, fields: dict):
+    """Independent bit-by-bit ground-truth copy oracle for ROP=0, mode[8]=1,
+    rmask=0xFFFF, wmask=0xFFFF, transparency=0 (no 16/32-bit word shifter math)."""
+    src_seg = fields["src_seg"]
+    src_adr = fields["src_adr"]
+    src_sft = fields["src_sft"]
+    dst_seg = fields["dst_seg"]
+    dst_adr = fields["dst_adr"]
+    dst_sft = fields["dst_sft"]
+    width = fields["width"]
+    height = fields["height"]
+    sy = fields["sy"]
+    dy = fields["dy"]
+
+    for r in range(height):
+        s_off = (src_adr + r * sy) & 0xFFFF
+        d_off = (dst_adr + r * dy) & 0xFFFF
+        s_start = 15 - src_sft
+        d_start = 15 - dst_sft
+        # Snapshot row bits before writing (in case of overlap)
+        row_bits = []
+        for i in range(width):
+            sb = s_start + i
+            s_addr = ((src_seg << 4) + ((s_off + (sb >> 3)) & 0xFFFF)) & 0xFFFFF
+            row_bits.append((mem[s_addr] >> (7 - (sb & 7))) & 1)
+        for i, bit in enumerate(row_bits):
+            db = d_start + i
+            d_addr = ((dst_seg << 4) + ((d_off + (db >> 3)) & 0xFFFF)) & 0xFFFFF
+            mask = 1 << (7 - (db & 7))
+            if bit:
+                mem[d_addr] |= mask
+            else:
+                mem[d_addr] &= ~mask & 0xFF
+    write_word(mem, 0xBFD74, read_word(mem, 0xBFD74) | 0x0700)
+
+
+@cocotb.test()
+async def test_gcp_preload_unaligned_vyper_sprites(dut):
+    """Regression for Vyper cockpit sprites (Ship src_sft=7/dst_sft=9, Tank src_sft=1/dst_sft=3)
+    and all preload=1 (dst_sft > src_sft, dst_sft < 15) unaligned blits against an independent
+    bit-by-bit ground-truth oracle."""
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
+    await reset_gcp(dut)
+
+    rng = random.Random(0x56595052)  # "VYPR"
+    base_mem = bytearray(0xC0000)
+    for i in range(0x2000):
+        # Non-zero dense sprite data so any zeroed high bits immediately fail
+        base_mem[0x0A280 + i] = rng.randrange(1, 256)
+    for i in range(0x4000):
+        base_mem[0xB8000 + i] = rng.randrange(256)
+
+    vyper_cases = [
+        # Exact Vyper Ship blit (vyper_okay.log: src=0a28:04c2.7 dst=bbe8:3214.9 sz=0030x0006)
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x04C2, "src_sft": 7,
+            "dst_seg": 0xB800, "dst_adr": 0x3214, "dst_sft": 9,
+            "width": 0x0030, "height": 6, "sy": 0x000A, "dy": 0x0050,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+        # Exact Vyper Tank blit (vyper_okay.log: src=0a28:0562.1 dst=bbe8:3714.3 sz=0020x0006)
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x0562, "src_sft": 1,
+            "dst_seg": 0xB800, "dst_adr": 0x3714, "dst_sft": 3,
+            "width": 0x0020, "height": 6, "sy": 0x000A, "dy": 0x0050,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+        # Preload edge cases across (src_sft, dst_sft, width)
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x0100, "src_sft": 0,
+            "dst_seg": 0xB800, "dst_adr": 0x0100, "dst_sft": 1,
+            "width": 49, "height": 3, "sy": 10, "dy": 16,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x0100, "src_sft": 0,
+            "dst_seg": 0xB800, "dst_adr": 0x0100, "dst_sft": 14,
+            "width": 37, "height": 3, "sy": 10, "dy": 16,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x0100, "src_sft": 13,
+            "dst_seg": 0xB800, "dst_adr": 0x0100, "dst_sft": 14,
+            "width": 5, "height": 2, "sy": 10, "dy": 16,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x0100, "src_sft": 3,
+            "dst_seg": 0xB800, "dst_adr": 0x0100, "dst_sft": 11,
+            "width": 6, "height": 2, "sy": 10, "dy": 16,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+        # Non-preload cases verified against independent bit-by-bit oracle too
+        {
+            "mode": 0x0900,
+            "src_seg": 0x0A28, "src_adr": 0x0100, "src_sft": 14,
+            "dst_seg": 0xB800, "dst_adr": 0x0100, "dst_sft": 2,
+            "width": 45, "height": 3, "sy": 10, "dy": 16,
+            "rmask": 0xFFFF, "wmask": 0xFFFF,
+        },
+    ]
+
+    for idx, fields in enumerate(vyper_cases):
+        mem = bytearray(base_mem)
+        setup_packet(mem, 0x0005, 0x0040, 0x0000, fields)
+        ref = bytearray(mem)
+        bitstream_copy_oracle(ref, fields)
+        await run_gcp_blit(dut, mem)
+        assert mem == ref, f"Bit-by-bit mismatch on Vyper/preload case {idx}: {fields}"
+
