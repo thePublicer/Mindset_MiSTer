@@ -98,7 +98,7 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         std::vector<uint8_t> data;
     };
     std::vector<SectorRec> sectors;
-    int max_cyl = 0, max_head = 0;
+    int max_data_cyl = 0, max_head = 0;
     int trk0_spt = 0, other_spt = 0;
 
     while (pos + 5 <= imd.size()) {
@@ -120,11 +120,11 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         if (has_cmap) { if (pos + nsec > imd.size()) break; pos += nsec; }
         if (has_hmap) { if (pos + nsec > imd.size()) break; pos += nsec; }
 
-        if (cyl > max_cyl) max_cyl = cyl;
-        if (head > max_head) max_head = head;
+        if (nsec >= 8 && cyl > max_data_cyl) max_data_cyl = cyl;
+        if (nsec >= 8 && head > max_head) max_head = head;
         if (cyl == 0 && head == 0) {
             if (nsec > trk0_spt) trk0_spt = nsec;
-        } else {
+        } else if (nsec >= 8) {
             if (nsec > other_spt) other_spt = nsec;
         }
 
@@ -149,7 +149,9 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         }
     }
 
-    int cyls  = (max_cyl >= 40) ? 80 : 40;
+    // 40-track 5.25" dumps often include over-dumped sentinel tracks at cyl 40..42
+    // (e.g. GWB1.IMD has 1-sector sentinel track at C=40); only treat >=44 data cyls as 80-track.
+    int cyls  = (max_data_cyl >= 44) ? 80 : 40;
     int heads = (max_head > 0) ? 2 : 1;
     bool vyper_t0_10 = (heads == 1 && trk0_spt == 10 && other_spt == 9);
     int spt = vyper_t0_10 ? 9 : ((other_spt > 0) ? other_spt : ((trk0_spt > 0) ? trk0_spt : 9));
@@ -159,7 +161,7 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     raw.assign(total_secs * 512ULL, 0xF6);
 
     for (const auto &s : sectors) {
-        if (s.sec == 0) continue;
+        if (s.sec == 0 || s.cyl >= cyls || s.head >= heads) continue;
         size_t track_idx = static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head);
         uint8_t sec_id = s.sec;
         // High-bit copy-protection sector IDs (e.g. Odesta Chess 7.0 Track 0: 0x82, 0x83 -> slots 2, 3)
@@ -412,50 +414,78 @@ int main(int argc, char **argv) {
     bool grab_mouse = false;
 
     for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
-        if (arg == "--bios" && i + 1 < argc) {
-            bios_path = argv[++i];
-        } else if (arg == "--rom-lo" && i + 1 < argc) {
-            rom_lo_path = argv[++i];
-        } else if (arg == "--rom-hi" && i + 1 < argc) {
-            rom_hi_path = argv[++i];
-        } else if (arg == "--sys-rom" && i + 1 < argc) {
-            sys_rom_path = argv[++i];
-        } else if (arg == "--snd-rom" && i + 1 < argc) {
-            snd_rom_path = argv[++i];
-        } else if (arg == "--kbd-rom" && i + 1 < argc) {
-            kbd_rom_path = argv[++i];
-        } else if (arg == "--floppy-a" && i + 1 < argc) {
-            floppy_path[0] = argv[++i];
-        } else if (arg == "--floppy-b" && i + 1 < argc) {
-            floppy_path[1] = argv[++i];
+        std::string raw_arg = argv[i];
+        if (!raw_arg.empty() && raw_arg[0] == '+') continue; // Verilator plusarg
+        std::string arg = raw_arg;
+        std::string eq_val;
+        bool has_eq = false;
+        size_t eq_pos = raw_arg.find('=');
+        if (eq_pos != std::string::npos && raw_arg.rfind("--", 0) == 0) {
+            arg = raw_arg.substr(0, eq_pos);
+            eq_val = raw_arg.substr(eq_pos + 1);
+            has_eq = true;
+        }
+        auto take_val = [&](std::string &out) -> bool {
+            if (has_eq) {
+                out = eq_val;
+                return true;
+            }
+            if (i + 1 < argc) {
+                out = argv[++i];
+                return true;
+            }
+            std::cerr << "Error: missing value for option: " << arg << "\n";
+            return false;
+        };
+        std::string val;
+        if (arg == "--bios") {
+            if (!take_val(bios_path)) return 1;
+        } else if (arg == "--rom-lo") {
+            if (!take_val(rom_lo_path)) return 1;
+        } else if (arg == "--rom-hi") {
+            if (!take_val(rom_hi_path)) return 1;
+        } else if (arg == "--sys-rom") {
+            if (!take_val(sys_rom_path)) return 1;
+        } else if (arg == "--snd-rom") {
+            if (!take_val(snd_rom_path)) return 1;
+        } else if (arg == "--kbd-rom") {
+            if (!take_val(kbd_rom_path)) return 1;
+        } else if (arg == "--floppy-a") {
+            if (!take_val(floppy_path[0])) return 1;
+        } else if (arg == "--floppy-b") {
+            if (!take_val(floppy_path[1])) return 1;
         } else if (arg == "--no-stereo") {
             stereo_en = false;
         } else if (arg == "--composite" || arg == "--ntsc") {
             composite_mode = true;
-        } else if (arg == "--ntsc-hue" && i + 1 < argc) {
-            ntsc_hue = static_cast<float>(std::atof(argv[++i]));
+        } else if (arg == "--ntsc-hue") {
+            if (!take_val(val)) return 1;
+            ntsc_hue = static_cast<float>(std::atof(val.c_str()));
         } else if (arg == "--gui" || arg == "--sdl") {
             gui_mode = true;
-        } else if (arg == "--scale" && i + 1 < argc) {
-            gui_scale = std::atoi(argv[++i]);
+        } else if (arg == "--scale") {
+            if (!take_val(val)) return 1;
+            gui_scale = std::atoi(val.c_str());
         } else if (arg == "--no-audio") {
             enable_audio = false;
-        } else if (arg == "--audio-rate" && i + 1 < argc) {
-            audio_rate = std::atoi(argv[++i]);
+        } else if (arg == "--audio-rate") {
+            if (!take_val(val)) return 1;
+            audio_rate = std::atoi(val.c_str());
         } else if (arg == "--mouse-grab") {
             grab_mouse = true;
-        } else if (arg == "--cycles" && i + 1 < argc) {
-            max_cycles = std::strtoull(argv[++i], nullptr, 0);
+        } else if (arg == "--cycles") {
+            if (!take_val(val)) return 1;
+            max_cycles = std::strtoull(val.c_str(), nullptr, 0);
             cycles_explicit = true;
-        } else if (arg == "--frames" && i + 1 < argc) {
-            max_frames = std::atoi(argv[++i]);
-        } else if (arg == "--screenshot" && i + 1 < argc) {
-            screenshot_path = argv[++i];
-        } else if (arg == "--wav" && i + 1 < argc) {
-            wav_path = argv[++i];
-        } else if (arg == "--trace" && i + 1 < argc) {
-            trace_path = argv[++i];
+        } else if (arg == "--frames") {
+            if (!take_val(val)) return 1;
+            max_frames = std::atoi(val.c_str());
+        } else if (arg == "--screenshot") {
+            if (!take_val(screenshot_path)) return 1;
+        } else if (arg == "--wav") {
+            if (!take_val(wav_path)) return 1;
+        } else if (arg == "--trace") {
+            if (!take_val(trace_path)) return 1;
         } else if (arg == "--stop-on-hlt") {
             stop_on_hlt = true;
         } else if (arg == "--log-io") {
@@ -495,6 +525,9 @@ int main(int argc, char **argv) {
 #endif
                       ;
             return 0;
+        } else {
+            std::cerr << "Error: unknown option: " << raw_arg << " (use --help for usage)\n";
+            return 1;
         }
     }
 
