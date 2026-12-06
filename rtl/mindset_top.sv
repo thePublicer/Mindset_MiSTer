@@ -181,18 +181,18 @@ module mindset_top #(
     //   (software timeout / timer-ratio loops expire before the timer ticks).
     //   Budget per architectural event in 6.000 MHz clock ticks (ce_6m):
     //     - Instruction decode/execute base : +5 clocks
-    //     - Taken branch / prefetch flush   : +8 clocks
+    //     - Taken branch / prefetch flush   : +10 clocks (LOOP/JMP/CALL ~15 clks on 80186)
     //     - CPU data/I/O/PCB bus cycle      : +4 clocks (80186 T1-T4)
     logic [5:0]  cpu_pace_cnt;
     logic [5:0]  pace_add;
     logic [6:0]  pace_next;
 
     always_comb begin
-        pace_add  = (cpu_insn_start   ? 6'd5 : 6'd0)
-                  + (cpu_branch_flush ? 6'd8 : 6'd0)
-                  + (data_m_ack       ? 6'd4 : 6'd0);
+        pace_add  = (cpu_insn_start   ? 6'd5  : 6'd0)
+                  + (cpu_branch_flush ? 6'd10 : 6'd0)
+                  + (data_m_ack       ? 6'd4  : 6'd0);
         pace_next = {1'b0, cpu_pace_cnt} + {1'b0, pace_add};
-        if (ce_6m && (pace_next != 7'd0))
+        if (ce_6m && (cpu_pace_cnt != 6'd0))
             pace_next = pace_next - 7'd1;
         if (pace_next > 7'd31)
             pace_next = 7'd31;

@@ -854,10 +854,11 @@ async def test_s80x86_6mhz_system_timer_diagnostic(dut):
     loop_ticks = io_writes.get(0x9042, 0)
     rem_cx = io_writes.get(0x9044, 0)
 
+    dut._log.info(f"6 MHz 80186 diag: b2b_delta={b2b_delta}, 64xLOOP={loop_ticks} ticks (exp ~240), rem_cx={rem_cx}")
     # Back-to-back T0CNT reads must advance (~5-6 ticks on 6 MHz 80186)
     assert b2b_delta >= 2, f"Back-to-back T0CNT delta too small: {b2b_delta}"
-    # 64-iter LOOP $ is 240 ticks on 6.000 MHz 80186; require within +/-30% (168..312)
-    assert 168 <= loop_ticks <= 312, (
+    # 64-iter LOOP $ is 240 ticks on 6.000 MHz 80186 (15 clks/iter / 4); require within +/-10%
+    assert 220 <= loop_ticks <= 265, (
         f"64-iter LOOP $ elapsed {loop_ticks} timer ticks (expected ~240 for 6 MHz 80186)"
     )
     # MC polling loop with CX=100 must finish well before timeout (remaining CX > 50)
