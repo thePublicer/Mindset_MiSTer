@@ -14,6 +14,9 @@ async def load_rom_and_boot(
     cart1_rom: bytes | None = None,
     cart2_rom: bytes | None = None,
     cart_nvram_en: int = 0,
+    sys_nvram_en: int = 0,
+    rtc: int = 0,
+    sys_nvram: bytes | None = None,
 ):
     dut.reset.value = 1
     dut.ioctl_download.value = 0
@@ -28,6 +31,9 @@ async def load_rom_and_boot(
     dut.rs232_en.value = 1
     dut.sasi_en.value = 1
     dut.cart_nvram_en.value = cart_nvram_en
+    dut.sys_nvram_en.value = sys_nvram_en
+    dut.rtc.value = rtc
+    dut.sys_nvram_raddr.value = 0
     dut.uart_rxd.value = 1
     dut.uart_cts.value = 0
     dut.uart_dsr.value = 0
@@ -63,8 +69,8 @@ async def load_rom_and_boot(
     dut.ioctl_download.value = 0
     await RisingEdge(dut.clk_sys)
 
-    # Separate indices for Sound (2), Keyboard (3), Cart 1 (4), and Cart 2 (5)
-    for idx, blob in ((2, snd_rom), (3, kbd_rom), (4, cart1_rom), (5, cart2_rom)):
+    # Separate indices for Sound (2), Keyboard (3), Cart 1 (4), Cart 2 (5), System NVRAM (6)
+    for idx, blob in ((2, snd_rom), (3, kbd_rom), (4, cart1_rom), (5, cart2_rom), (6, sys_nvram)):
         if blob is not None:
             dut.ioctl_download.value = 1
             dut.ioctl_index.value = idx
@@ -1078,6 +1084,172 @@ async def test_s80x86_rs232_int0_and_cart_slots(dut):
     for port, exp in expected.items():
         got = io_writes.get(port)
         assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+
+def build_nvram_test_sys_rom() -> bytes:
+    """Minimal i8042 System MCU ROM mirroring 253002-001.u17 cold-reset RAM[0x20..0x3F]
+    wipe (0x01) followed by JMP 0x100 main command loop responding to 0x80..0x9F."""
+    rom = bytearray(2048)
+    # 0x000: wipe RAM[0x20..0x3F] = 0x01, then JMP 0x100
+    init = bytes([
+        0xB8, 0x20,        # MOV R0, #0x20
+        0xB9, 0x20,        # MOV R1, #0x20
+        0x23, 0x01,        # MOV A, #0x01
+        0xA0,              # MOV @R0, A
+        0x18,              # INC R0
+        0xE9, 0x04,        # DJNZ R1, 0x04
+        0x24, 0x00,        # JMP 0x100
+    ])
+    rom[0:len(init)] = init
+    # 0x100: poll IBF, read cmd from DBB, return RAM[0x20 + (cmd & 0x1F)] to DBB
+    main = bytes([
+        0xD6, 0x00,        # JNIBF 0x100
+        0x22,              # IN A, DBB
+        0x53, 0x1F,        # ANL A, #0x1F
+        0x43, 0x20,        # ORL A, #0x20
+        0xA8,              # MOV R0, A
+        0xF0,              # MOV A, @R0
+        0x02,              # OUT DBB, A
+        0x24, 0x00,        # JMP 0x100
+    ])
+    rom[0x100:0x100 + len(main)] = main
+    return bytes(rom)
+
+
+def build_nvram_query_bios(cmds: list[tuple[int, int]]) -> bytes:
+    """Assemble 32 KB BIOS that waits for syscpu cold-init, queries each (cmd, out_port), and halts."""
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray([
+        # Wait ~250 loops so syscpu finishes RAM[0x20..0x3F] wipe + NV_RESTORE at PC=0x100
+        0xB9, 0xFA, 0x00,  # mov cx, 250
+        0xE2, 0xFE,        # loop $
+    ])
+    for cmd, out_port in cmds:
+        # Wait IBF==0 (port 0x8282 bit 1 == 0)
+        w1 = len(code)
+        code += bytes([0xBA, 0x82, 0x82, 0xEC, 0xA8, 0x02])
+        code += bytes([0x75, (w1 - (len(code) + 2)) & 0xFF])
+        # Send command to 0x8282
+        code += bytes([0xB0, cmd & 0xFF, 0xEE])
+        # Wait OBF==1 (port 0x8282 bit 0 == 1)
+        w2 = len(code)
+        code += bytes([0xBA, 0x82, 0x82, 0xEC, 0xA8, 0x01])
+        code += bytes([0x74, (w2 - (len(code) + 2)) & 0xFF])
+        # Read reply from 0x8280 and write to out_port
+        code += bytes([0xBA, 0x80, 0x82, 0xEC, 0x30, 0xE4])  # in al, 0x8280; xor ah, ah
+        code += bytes([0xBA]) + struct.pack("<H", out_port) + bytes([0xEF])
+    code.append(0xF4)  # hlt
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_system_nvram_and_rtc(dut):
+    """Verify battery-backed System MCU NVRAM defaults, BCD RTC decode, ioctl_index=6 preload,
+    soft-reset retention, and --power-fail (sys_nvram_en=0) cold-reset behavior."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    sys_rom = build_nvram_test_sys_rom()
+    queries = [
+        (0x82, 0x9070),  # Seconds
+        (0x83, 0x9072),  # Minutes
+        (0x84, 0x9074),  # Hours
+        (0x85, 0x9076),  # Day of week (1..7)
+        (0x86, 0x9078),  # Day of month
+        (0x87, 0x907A),  # Month
+        (0x88, 0x907C),  # Year
+        (0x9D, 0x907E),  # System Config (bit 5 = NVRAM valid)
+        (0x9E, 0x9080),  # Screen Position
+    ]
+    bios = build_nvram_query_bios(queries)
+    rom_ranges = [range(0, 0x200), range(0x7FF0, 0x8000)]
+
+    async def run_until_halt():
+        io_writes = {}
+        for _ in range(45000):
+            await RisingEdge(dut.clk_sys)
+            if int(dut.dbg_io_wr.value):
+                io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+            if int(dut.dbg_cpu_halted.value):
+                return io_writes
+        raise AssertionError(f"NVRAM test BIOS did not halt; io_writes={io_writes}")
+
+    # 1) Battery-backed defaults + MiSTer BCD RTC (2026-12-07 15:42:33 Mon -> dow=1 => Mindset 2)
+    rtc_bcd = (
+        (0x33 << 0)   # sec = 33
+        | (0x42 << 8)   # min = 42
+        | (0x15 << 16)  # hr  = 15
+        | (0x07 << 24)  # day = 07
+        | (0x12 << 32)  # mon = 12
+        | (0x26 << 40)  # yr  = 26
+        | (0x01 << 48)  # dow = 1 (Mon) -> +1 = 2
+    )
+    await load_rom_and_boot(
+        dut, bios, rom_ranges,
+        sys_rom=sys_rom,
+        sys_nvram_en=1,
+        rtc=rtc_bcd,
+    )
+    res1 = await run_until_halt()
+    expected1 = {
+        0x9070: 33,
+        0x9072: 42,
+        0x9074: 15,
+        0x9076: 2,
+        0x9078: 7,
+        0x907A: 12,
+        0x907C: 26,
+        0x907E: 0x34,
+        0x9080: 0x6D,
+    }
+    for port, exp in expected1.items():
+        got = res1.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got}, expected {exp} (all={res1})"
+
+    # Verify readback port sys_nvram_raddr/rdata matches mirrored NVRAM
+    dut.sys_nvram_raddr.value = 0x1D
+    await RisingEdge(dut.clk_sys)
+    assert int(dut.sys_nvram_rdata.value) == 0x34
+
+    # 2) Preload custom 32-byte NVRAM via ioctl_index=6 (rtc=0) and verify persistence across soft reset
+    custom = bytearray(32)
+    custom[0x02] = 11
+    custom[0x03] = 22
+    custom[0x04] = 9
+    custom[0x05] = 4
+    custom[0x06] = 15
+    custom[0x07] = 6
+    custom[0x08] = 85
+    custom[0x1D] = 0x76  # Beeper=1, Valid=1, TV=1, custom boot order
+    custom[0x1E] = 0x55  # Custom screen position
+    await load_rom_and_boot(
+        dut, bios, rom_ranges,
+        sys_rom=sys_rom,
+        sys_nvram_en=1,
+        rtc=0,
+        sys_nvram=bytes(custom),
+    )
+    res2 = await run_until_halt()
+    assert res2[0x907E] == 0x76 and res2[0x9080] == 0x55 and res2[0x907C] == 85, res2
+
+    # Pulse soft reset without reloading ioctl_index=6: battery-backed NVRAM must survive!
+    dut.reset.value = 1
+    for _ in range(4):
+        await RisingEdge(dut.clk_sys)
+    dut.reset.value = 0
+    res2_soft = await run_until_halt()
+    assert res2_soft[0x907E] == 0x76 and res2_soft[0x9080] == 0x55, res2_soft
+
+    # 3) Power-fail mode (sys_nvram_en=0): syscpu cold-reset 0x01 fill remains untouched (bit 5 == 0)
+    dut.sys_nvram_en.value = 0
+    dut.reset.value = 1
+    for _ in range(4):
+        await RisingEdge(dut.clk_sys)
+    dut.reset.value = 0
+    res3 = await run_until_halt()
+    assert res3[0x907E] == 0x01 and res3[0x9080] == 0x01, f"Expected cold-reset 0x01 in power-fail mode, got {res3}"
+
 
 
 

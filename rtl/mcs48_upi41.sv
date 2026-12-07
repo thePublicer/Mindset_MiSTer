@@ -52,6 +52,13 @@ module mcs48_upi41 #(
     input  logic [7:0]  host_wdata,
     output logic [7:0]  host_rdata,
 
+    // Optional external RAM access port (System MCU battery-backed NVRAM/RTC)
+    input  logic        ext_ram_wr,
+    input  logic [6:0]  ext_ram_addr,
+    input  logic [7:0]  ext_ram_wdata,
+    input  logic [6:0]  ext_ram_raddr,
+    output logic [7:0]  ext_ram_rdata,
+
     // Debug outputs
     output logic [11:0] dbg_pc,
     output logic [7:0]  dbg_a
@@ -807,7 +814,13 @@ module mcs48_upi41 #(
                     f1      <= host_a0;
                 end
             end
+
+            // External NVRAM/RTC restore write (higher priority than MCU loop)
+            if (ext_ram_wr)
+                ram[ext_ram_addr] <= ext_ram_wdata;
         end
     end
+
+    assign ext_ram_rdata = ram[ext_ram_raddr];
 
 endmodule

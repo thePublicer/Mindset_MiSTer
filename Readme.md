@@ -16,20 +16,20 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
 
 ## Project Status
 
-**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, SASI hard disk, ROM/NVRAM cartridges, RS-232 TCP/loopback serial, keyboard, mouse, and joystick), with **40 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
+**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, SASI hard disk, ROM/NVRAM cartridges, battery-backed System NVRAM/RTC, RS-232 TCP/loopback serial, keyboard, mouse, and joystick), with **42 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
 
 | Area | Status | Notes |
 | --- | :---: | --- |
 | **80186 CPU & Integrated PCB** | Verified (Sim) | Full `s80x86` 80186 ISA + PCB timers/PIC/DMA (incl. unsynchronized DMA bus hold); authentic `6.000 MHz` pacing (`15`-clock `LOOP`) passes BIOS v1.7 **System Timer Test** on first boot |
 | **VDP & GCP Graphics Blitter** | Verified (Sim) | All native 200/400-line & IBM-interleaved modes, 16×9-bit palette, bit-shifted ROP blitter (incl. unaligned preload blits), optional NTSC composite artifact/gamma preview in simulator |
 | **Sound (`i8042` + Stereo Module)** | Verified (Sim) | Exact `12.000 MHz` Sound MCU clock, 4-voice TDM synthesis, multiplier-free 4-pole analog reconstruction LPF (`375 kHz`), pitch & tempo verified against real Mindset hardware recordings |
-| **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`) & Keyboard `i8749` (`6.000 MHz`); full 11×9 PS/2 keyboard matrix, PS/2 mouse, and joystick |
+| **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`, battery-backed 32-byte NVRAM + live BCD RTC auto-boot) & Keyboard `i8749` (`6.000 MHz`); full 11×9 PS/2 keyboard matrix, PS/2 mouse, and joystick |
 | **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` (incl. Vyper Track 0 Sector 12, Odesta Chess 7.0 Track 0 `0x82`/`0x83`, and GW-BASIC Track 40 `0x90` copy-protection) + direct `.IMD` decoding in simulator |
 | **SASI Hard Disk (Xebec S1410)** | Verified (Sim) | Slot 2 (`0x8100–0x813F`, ID `0xEF`) SASI adapter + Xebec S1410 controller on MiSTer `VD2` (`C:`): auto-detects 10 MB ST-412, 20 MB Microscience HH-725, and 57 MB geometries; 80186 DMA1 sector R/W + persistent write-back |
 | **Front Cartridge Slots (Cart 1 & 2)** | Verified (Sim) | Left (`0x80000–0x8FFFF`, 64 KB) & Right (`0xC0000–0xCFFFF`, 32 KB) ROM / pure NVRAM + 4 KB hybrid NVRAM (`0x90000`/`0xD0000`); flat `.ROM`/`.BIN` or split LO/HI EPROMs (incl. Mindset Hard Disk BIOS v1.02) |
 | **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC hardware trap (`0x0000–0x7FFF`), Slot 1 INS8250 RS-232 module wired to 80186 `INT0` IRQ, plus simulator TCP (`--rs232-tcp`) & loopback (`--rs232-loopback`) bridge |
 | **Software Tested (Sim)** | Working | Mindset v1.7 BIOS POST & System Configuration utility, **Mindset Hard Disk BIOS v1.02** (`C:` boot), **MS-DOS**, **Mindset GW-BASIC** (Track 40 `R=0x90` master disk check), **Vyper** (1984 Synapse Software — boot, 3D/cockpit graphics, and 4-voice soundtrack), and **Odesta Chess 7.0** (copy-protected `.IMD`/`.IMG` loader) |
-| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **33 `cocotb`** unit/system tests + **7 `pytest`** end-to-end frame/audio/RS-232/SASI/cart/SDL2 tests on Linux, macOS & Windows |
+| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **34 `cocotb`** unit/system tests + **8 `pytest`** end-to-end frame/audio/NVRAM/SASI/RS-232/cart/SDL2 tests on Linux, macOS & Windows |
 | **DE10-Nano MiSTer Build** | Pending | Quartus Prime 17.0.2 `.rbf` compilation, timing closure, and physical MiSTer FPGA hardware testing |
 | **Planned Enhancements** | Planned | MiSTer SD-backed NVRAM save/restore; broader software testing (Lumena, 4-Point Graphics, Stereo Sound & RS-232 titles) |
 
@@ -86,7 +86,7 @@ open("boot.rom", "wb").write(out)
 - **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
 - **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
 - **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images, e.g. Mindset Hard Disk BIOS v1.02)
-- **Hardware** *(all optional expansion modules default to Disabled)*: Stereo Sound Module (Disabled/Enabled), RS-232 Serial Module (Disabled/Enabled), SASI Hard Disk (Disabled/Enabled), Cart 1 NVRAM (Disabled/Enabled), Cart 2 NVRAM (Disabled/Enabled)
+- **Hardware** *(optional expansion modules default to Disabled; System NVRAM defaults to Battery / Auto-Boot)*: Stereo Sound Module (Disabled/Enabled), RS-232 Serial Module (Disabled/Enabled), SASI Hard Disk (Disabled/Enabled), Cart 1 NVRAM (Disabled/Enabled), Cart 2 NVRAM (Disabled/Enabled), System NVRAM (`Battery (Auto-Boot)` / `Power Fail`)
 - **Audio & Video**: Aspect ratio (Original 4:3, Full Screen, Custom), Integer Scaling (`video_freak`), Scanlines (None/25%/50%/75%), Stereo Mix (None/25%/50%/100%), Gamma Correction (`video_mixer`)
 
 ## Hard Disk Images (`C:`)
@@ -111,20 +111,20 @@ fsutil file createnew hh725_20mb.hdv 21307392
 # Any OS with Python 3
 python3 -c 'open("hh725_20mb.hdv", "wb").truncate(612 * 4 * 17 * 512)'
 ```
-Then boot with the Hard Disk BIOS v1.02 cartridge in Cart 1 (`--cart1-lo Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin --cart1-hi Mindset-HardDisk-Cart-HI-U1-27C64-0375.bin`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.imd`). Keep `1. Cart 1` first in System Configuration `Program Load Priority` so `Hard Disk BIOS Installed. Version 1.02` initializes `INT 13h` before booting MS-DOS (allow the BIOS ~24 s Mindset-time cold spin-up / ~6 s warm `Ctrl+Alt+Del` probe for the SASI target & LUN scan to finish and print `Fixed disk 0 has 1 drives.`), then run `FDISK` → reboot → `HFORMAT C: /S` (or `FORMAT C: /S`).
+Then boot with the Hard Disk BIOS v1.02 cartridge in Cart 1 (`--cart1-lo Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin --cart1-hi Mindset-HardDisk-Cart-HI-U1-27C64-0375.bin`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.imd`). With `1. Cart 1` first in System Configuration `Program Load Priority` (the default), `Hard Disk BIOS Installed. Version 1.02` initializes `INT 13h` before booting MS-DOS (allow ~24 s Mindset-time cold spin-up / ~6 s warm `Ctrl+Alt+Del` probe for the SASI scan to print `Fixed disk 0 has 1 drives.`), then run `FDISK` → reboot → **`HFORMAT C: /S`** (note: standard Mindset `FORMAT.COM` has a 16-bit signed-divide bug above 16 MB; use `HFORMAT.COM` for 20 MB drives).
 
 ## Simulation & Verification (Linux, macOS & Windows)
 
 The simulation and verification suite supports **Linux**, **macOS** (Apple Silicon & Intel via Homebrew), and **Windows** (native **MSYS2 UCRT64** or **WSL2**). `libpng` is auto-detected via `pkg-config` and falls back to a built-in zero-dependency PNG writer when unavailable (`USE_LIBPNG=0`).
 
-| Platform | Verilator Lint (`-Wall`) | Headless C++ Simulator (`Vmindset_top`) | End-to-End Frame, Audio, SASI, RS-232 & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
+| Platform | Verilator Lint (`-Wall`) | Headless C++ Simulator (`Vmindset_top`) | End-to-End Frame, Audio, NVRAM, SASI, RS-232 & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
 | --- | :---: | :---: | :---: | :---: |
-| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (7 tests) | Yes (33 tests) |
-| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (7 tests) | Yes (33 tests) |
-| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (7 tests) | Use WSL2\* |
-| **Windows** (WSL2) | Yes | Yes | Yes (7 tests) | Yes (33 tests) |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (8 tests) | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
 
-*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 7 end-to-end 80186/VDP/GCP/Sound/SASI/RS-232/Cart/SDL2 `pytest` tests.*
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 8 end-to-end 80186/VDP/GCP/Sound/NVRAM/SASI/RS-232/Cart/SDL2 `pytest` tests.*
 
 ### Linux (Ubuntu / Debian) & Windows WSL2
 
@@ -133,7 +133,7 @@ sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 40 unit/system/frame/audio/SASI/RS-232/cart/SDL2 tests)
+# Run full verification suite (lint + all 42 unit/system/frame/audio/NVRAM/SASI/RS-232/cart/SDL2 tests)
 make -C sim test
 ```
 
@@ -170,12 +170,13 @@ make -C sim clean && make -C sim sim TRACE=0
   --floppy-a dos.img
 ```
 
-> **Booting Floppy A (`Mindset System Configuration`)**: On power-on, the Mindset BIOS opens **Mindset System Configuration** (`Program Load Priority: 1. Cart 1 | 2. Cart 2 | 3. Disk`). Press **`Alt+F12`** (or **`Ctrl+Shift+A`** if your OS intercepts `Alt+F12`) to exit Setup and boot `dos.img` from Floppy A:.
+> **Automatic Boot & System Configuration (`F11`)**: By default, the System `i8042` MCU's 32-byte battery-backed NVRAM and live Real-Time Clock are pre-initialized (`Program Load Priority: 1. Cart 1 | 2. Cart 2 | 3. Disk`, host clock synced), so the Mindset skips the red `Power Fail` halt and boots directly into Cart 1 / Cart 2 / Disk. Press **`F11`** anytime during boot to open **Mindset System Configuration**, pass `--nvram sys.nvram` to persist Setup changes across runs, or pass `--power-fail` to emulate dead NVRAM batteries (press `Alt+F12` or `Ctrl+Shift+A` to exit Setup).
 
 **Simulator Options & SDL2 Controls**:
 - `--gui` (or `--sdl`): Open real-time SDL2 video/audio/input window
 - `--scale <N>`: Initial integer window scale (resizable with aspect lock)
 - `--composite` (or `--ntsc`) / `--ntsc-hue <deg>`: Enable optional NTSC composite color-artifact & CRT gamma preview filter (default hue `0°`)
+- `--nvram <file>` / `--power-fail`: Persist the System `i8042` MCU's 32-byte battery-backed NVRAM (`RAM[0x20–0x3F]`) to `<file>` across sessions, or disable battery-backed NVRAM (`--power-fail`) to show the authentic Mindset `Power Fail` System Configuration menu on cold boot
 - `--stereo` / `--rs232` / `--sasi` *(all disabled by default)*: Enable optional Slot 0 Stereo Sound, Slot 1 RS-232 Serial, or Slot 2 SASI Hard Disk modules (`--no-stereo`, `--no-rs232`, `--no-sasi` explicitly force them off; `--rs232-loopback`/`--rs232-tcp` auto-enable RS-232 and `--hd` auto-enables SASI)
 - `--no-audio` / `--audio-rate <Hz>`: Mute/disable live audio or select sample rate (default `48000`)
 - `--wav <out.wav>`: Record 48 kHz 16-bit stereo PCM audio output to a WAV file
@@ -201,7 +202,7 @@ make -C sim lint
 # Build Verilator C++ simulator (supports ROMs, floppies, SASI HD, cartridges, RS-232, SDL2 GUI, NTSC preview, PNG/WAV capture, VCD traces)
 make -C sim sim
 
-# Run full verification suite (lint + 33 cocotb unit/system tests + 7 pytest frame/audio/SASI/RS-232/cart/SDL2 tests)
+# Run full verification suite (lint + 34 cocotb unit/system tests + 8 pytest frame/audio/NVRAM/SASI/RS-232/cart/SDL2 tests)
 make -C sim test
 ```
 

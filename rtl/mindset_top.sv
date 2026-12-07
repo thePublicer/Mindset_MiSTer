@@ -35,7 +35,8 @@ module mindset_top #(
     //     0x9000-0x97FF:  2 KB Keyboard i8749 ROM (kbd_v3.0.bin)
     //   and separate ioctl indices: 0=BIOS, 1=Sys, 2=Sound, 3=Kbd,
     //   4=Cart 1 (0x80000, up to 64 KB + optional 4 KB NVRAM at +0x10000),
-    //   5=Cart 2 (0xC0000, up to 32 KB + optional 4 KB NVRAM at +0x10000)
+    //   5=Cart 2 (0xC0000, up to 32 KB + optional 4 KB NVRAM at +0x10000),
+    //   6=System MCU 32-byte battery-backed NVRAM (RAM[0x20-0x3F])
     input  logic        ioctl_download,
     input  logic [7:0]  ioctl_index,
     input  logic [24:0] ioctl_addr,
@@ -50,6 +51,12 @@ module mindset_top #(
     input  logic        rs232_en,
     input  logic        sasi_en,
     input  logic [1:0]  cart_nvram_en,
+    input  logic        sys_nvram_en,   // 1 = battery-backed System MCU NVRAM/RTC (skip Power Fail)
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [64:0] rtc,            // MiSTer hps_io BCD RTC ([64]=toggle, [55:0]=dow..sec)
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [4:0]  sys_nvram_raddr,
+    output logic [7:0]  sys_nvram_rdata,
 
     // Optional Slot 1 RS-232 Serial pins (MiSTer UART_*)
     input  logic        uart_rxd,
@@ -138,7 +145,7 @@ module mindset_top #(
         .ce_fdc    (ce_fdc)
     );
 
-    // Hold CPU + PCB + MCUs in reset while any ROM (indices 0..3) is downloading
+    // Hold CPU + PCB + MCUs in reset while any ROM, Cart, or System NVRAM (indices 0..6) is downloading
     /* verilator lint_off SYNCASYNCNET */
     logic cpu_reset;
     /* verilator lint_on SYNCASYNCNET */
@@ -146,7 +153,7 @@ module mindset_top #(
         if (reset)
             cpu_reset <= 1'b1;
         else
-            cpu_reset <= ioctl_download && (ioctl_index[5:0] <= 6'd5);
+            cpu_reset <= ioctl_download && (ioctl_index[5:0] <= 6'd6);
     end
 
     // -------------------------------------------------------------------------
@@ -550,6 +557,7 @@ module mindset_top #(
     logic       cart1_nv_dl_wr;
     logic       cart2_dl_wr;
     logic       cart2_nv_dl_wr;
+    logic       sys_nvram_dl_wr;
 
     assign bios_dl_wr     = ioctl_download && ioctl_wr && (ioctl_index == 8'd0) && (ioctl_addr[24:15] == 10'd0);
     assign syscpu_rom_wr  = ioctl_download && ioctl_wr && (
@@ -564,10 +572,11 @@ module mindset_top #(
                                 ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0012)) ||
                                 ((ioctl_index == 8'd3) && (ioctl_addr[24:11] == 14'd0))
                             );
-    assign cart1_dl_wr    = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:16] == 9'd0);
-    assign cart1_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:12] == 13'h0010);
-    assign cart2_dl_wr    = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:15] == 10'd0);
-    assign cart2_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:12] == 13'h0010);
+    assign cart1_dl_wr     = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:16] == 9'd0);
+    assign cart1_nv_dl_wr  = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:12] == 13'h0010);
+    assign cart2_dl_wr     = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:15] == 10'd0);
+    assign cart2_nv_dl_wr  = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:12] == 13'h0010);
+    assign sys_nvram_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd6) && (ioctl_addr[24:5] == 20'd0);
 
     always_ff @(posedge clk_sys) begin
         if (cart1_dl_wr)
@@ -1065,6 +1074,102 @@ module mindset_top #(
     );
 
     // -------------------------------------------------------------------------
+    // System MCU Battery-Backed NVRAM (32 bytes: RAM[0x20-0x3F]) + RTC Sync
+    //   On cold reset, syscpu ROM (0x048-0x05F) wipes RAM[0x20-0x3F] to 0x01
+    //   before jumping to 0x100. When sys_nvram_en=1, we restore the 32-byte
+    //   battery-backed NVRAM + decoded MiSTer/host BCD RTC at PC==0x100, then
+    //   continuously mirror RAM[0x20-0x3F] back into sys_nvram so changes made
+    //   in Mindset System Configuration (F11) survive soft resets and can be
+    //   saved to disk.
+    // -------------------------------------------------------------------------
+    typedef enum logic [1:0] {
+        NV_WAIT     = 2'd0,
+        NV_RESTORE  = 2'd1,
+        NV_ACTIVE   = 2'd2,
+        NV_RTC_SYNC = 2'd3
+    } nv_state_t;
+
+    function automatic logic [7:0] bcd2bin(input logic [7:0] b);
+        return {3'd0, b[7:4], 1'b0} + {1'd0, b[7:4], 3'b0} + {4'd0, b[3:0]};
+    endfunction
+
+    logic [7:0] sys_nvram [0:31];
+    logic       sys_nvram_custom;
+    nv_state_t  nv_state;
+    logic [4:0] nvram_idx;
+    logic       rtc_toggle_r;
+
+    logic       rtc_valid;
+    logic [7:0] rtc_sec_bin, rtc_min_bin, rtc_hr_bin;
+    logic [7:0] rtc_day_bin, rtc_mon_bin, rtc_yr_bin, rtc_dow_bin;
+
+    assign rtc_valid   = (rtc[39:32] != 8'd0) && (rtc[31:24] != 8'd0);
+    assign rtc_sec_bin = bcd2bin(rtc[7:0]);
+    assign rtc_min_bin = bcd2bin(rtc[15:8]);
+    assign rtc_hr_bin  = bcd2bin(rtc[23:16]);
+    assign rtc_day_bin = bcd2bin(rtc[31:24]);
+    assign rtc_mon_bin = bcd2bin(rtc[39:32]);
+    assign rtc_yr_bin  = bcd2bin(rtc[47:40]);
+    assign rtc_dow_bin = bcd2bin(rtc[55:48]) + 8'd1;
+
+    logic [7:0] nvram_default_byte;
+    always_comb begin
+        case (nvram_idx)
+            5'h02:   nvram_default_byte = 8'd0;   // Seconds (00)
+            5'h03:   nvram_default_byte = 8'd0;   // Minutes (00)
+            5'h04:   nvram_default_byte = 8'd12;  // Hours (12)
+            5'h05:   nvram_default_byte = 8'd1;   // Day of week (1=Sun)
+            5'h06:   nvram_default_byte = 8'd1;   // Day of month (01)
+            5'h07:   nvram_default_byte = 8'd4;   // Month (04 = April)
+            5'h08:   nvram_default_byte = 8'd84;  // Year (1984)
+            5'h1D:   nvram_default_byte = 8'h34;  // Config: Valid=1, TV=1, Beep=0, Cart1/Cart2/Disk
+            5'h1E:   nvram_default_byte = 8'h6D;  // Screen position: centered
+            default: nvram_default_byte = 8'h00;
+        endcase
+    end
+
+    logic [7:0] nvram_rtc_byte;
+    logic       nvram_is_rtc_idx;
+    always_comb begin
+        nvram_is_rtc_idx = 1'b1;
+        case (nvram_idx)
+            5'h02:   nvram_rtc_byte = rtc_sec_bin;
+            5'h03:   nvram_rtc_byte = rtc_min_bin;
+            5'h04:   nvram_rtc_byte = rtc_hr_bin;
+            5'h05:   nvram_rtc_byte = rtc_dow_bin;
+            5'h06:   nvram_rtc_byte = rtc_day_bin;
+            5'h07:   nvram_rtc_byte = rtc_mon_bin;
+            5'h08:   nvram_rtc_byte = rtc_yr_bin;
+            default: begin
+                nvram_rtc_byte   = 8'h00;
+                nvram_is_rtc_idx = 1'b0;
+            end
+        endcase
+    end
+
+    logic [7:0] nvram_restore_byte;
+    always_comb begin
+        if (rtc_valid && nvram_is_rtc_idx)
+            nvram_restore_byte = nvram_rtc_byte;
+        else if (sys_nvram_custom)
+            nvram_restore_byte = sys_nvram[nvram_idx];
+        else
+            nvram_restore_byte = nvram_default_byte;
+    end
+
+    logic       syscpu_ext_ram_wr;
+    logic [6:0] syscpu_ext_ram_addr;
+    logic [7:0] syscpu_ext_ram_wdata;
+    logic [6:0] syscpu_ext_ram_raddr;
+    logic [7:0] syscpu_ext_ram_rdata;
+
+    assign syscpu_ext_ram_wr    = !cpu_reset && ((nv_state == NV_RESTORE) || (nv_state == NV_RTC_SYNC));
+    assign syscpu_ext_ram_addr  = {2'b01, nvram_idx}; // RAM[0x20..0x3F]
+    assign syscpu_ext_ram_wdata = (nv_state == NV_RTC_SYNC) ? nvram_rtc_byte : nvram_restore_byte;
+    assign syscpu_ext_ram_raddr = {2'b01, nvram_idx};
+    assign sys_nvram_rdata      = sys_nvram[sys_nvram_raddr];
+
+    // -------------------------------------------------------------------------
     // System MCU (Intel i8042 @ 7.159091 MHz, I/O 0x8280 - 0x8283)
     //   T0 = kbd_tx, T1 = ~fdc_int (1 until Phase 6)
     //   P2[0] = ~yellow_led, P2[1] = ~green_led, P2[2] = ~red_led
@@ -1077,34 +1182,95 @@ module mindset_top #(
     logic [7:0]  sys_dbg_a;
     /* verilator lint_on UNUSEDSIGNAL */
 
+    always_ff @(posedge clk_sys) begin
+        if (sys_nvram_dl_wr) begin
+            sys_nvram[ioctl_addr[4:0]] <= ioctl_dout;
+            sys_nvram_custom <= 1'b1;
+        end
+
+        if (cpu_reset) begin
+            nv_state     <= NV_WAIT;
+            nvram_idx    <= 5'd0;
+            rtc_toggle_r <= rtc[64];
+        end else begin
+            case (nv_state)
+                NV_WAIT: begin
+                    if (sys_nvram_en && (sys_dbg_pc == 12'h100)) begin
+                        nv_state     <= NV_RESTORE;
+                        nvram_idx    <= 5'd0;
+                        rtc_toggle_r <= rtc[64];
+                    end
+                end
+                NV_RESTORE: begin
+                    if (!sys_nvram_dl_wr)
+                        sys_nvram[nvram_idx] <= nvram_restore_byte;
+                    if (nvram_idx == 5'd31) begin
+                        if (!sys_nvram_dl_wr)
+                            sys_nvram_custom <= 1'b1;
+                        nv_state  <= NV_ACTIVE;
+                        nvram_idx <= 5'd0;
+                    end else begin
+                        nvram_idx <= nvram_idx + 5'd1;
+                    end
+                end
+                NV_ACTIVE: begin
+                    if (!sys_nvram_dl_wr)
+                        sys_nvram[nvram_idx] <= syscpu_ext_ram_rdata;
+                    if (sys_nvram_en && rtc_valid && (rtc[64] != rtc_toggle_r)) begin
+                        rtc_toggle_r <= rtc[64];
+                        nvram_idx    <= 5'd2;
+                        nv_state     <= NV_RTC_SYNC;
+                    end else begin
+                        nvram_idx <= nvram_idx + 5'd1;
+                    end
+                end
+                NV_RTC_SYNC: begin
+                    if (!sys_nvram_dl_wr)
+                        sys_nvram[nvram_idx] <= nvram_rtc_byte;
+                    if (nvram_idx == 5'd8) begin
+                        nv_state  <= NV_ACTIVE;
+                        nvram_idx <= 5'd0;
+                    end else begin
+                        nvram_idx <= nvram_idx + 5'd1;
+                    end
+                end
+            endcase
+        end
+    end
+
     mcs48_upi41 #(
         .IS_UPI41(1)
     ) syscpu (
-        .clk          (clk_sys),
-        .reset        (cpu_reset),
-        .ce           (ce_syscpu),
-        .rom_wr       (syscpu_rom_wr),
-        .rom_addr     (ioctl_addr[10:0]),
-        .rom_wdata    (ioctl_dout),
-        .p1_in        (8'hFF),
-        .p1_out       (sys_p1_out),
-        .p1_wr_pulse  (sys_p1_wr),
-        .p2_in        (8'hFF),
-        .p2_out       (sys_p2_out),
-        .p2_wr_pulse  (sys_p2_wr),
-        .bus_in       (8'hFF),
-        .bus_out      (sys_bus_out),
-        .bus_rd_pulse (sys_bus_rd),
-        .t0_in        (kbd_tx),
-        .t1_in        (~fdc_int),
-        .irq_in       (1'b0),
-        .host_rd      (syscpu_host_rd),
-        .host_wr      (syscpu_host_wr),
-        .host_a0      (io_bus_addr[1]),
-        .host_wdata   (io_bus_wdata[7:0]),
-        .host_rdata   (syscpu_host_rdata),
-        .dbg_pc       (sys_dbg_pc),
-        .dbg_a        (sys_dbg_a)
+        .clk           (clk_sys),
+        .reset         (cpu_reset),
+        .ce            (ce_syscpu),
+        .rom_wr        (syscpu_rom_wr),
+        .rom_addr      (ioctl_addr[10:0]),
+        .rom_wdata     (ioctl_dout),
+        .p1_in         (8'hFF),
+        .p1_out        (sys_p1_out),
+        .p1_wr_pulse   (sys_p1_wr),
+        .p2_in         (8'hFF),
+        .p2_out        (sys_p2_out),
+        .p2_wr_pulse   (sys_p2_wr),
+        .bus_in        (8'hFF),
+        .bus_out       (sys_bus_out),
+        .bus_rd_pulse  (sys_bus_rd),
+        .t0_in         (kbd_tx),
+        .t1_in         (~fdc_int),
+        .irq_in        (1'b0),
+        .host_rd       (syscpu_host_rd),
+        .host_wr       (syscpu_host_wr),
+        .host_a0       (io_bus_addr[1]),
+        .host_wdata    (io_bus_wdata[7:0]),
+        .host_rdata    (syscpu_host_rdata),
+        .ext_ram_wr    (syscpu_ext_ram_wr),
+        .ext_ram_addr  (syscpu_ext_ram_addr),
+        .ext_ram_wdata (syscpu_ext_ram_wdata),
+        .ext_ram_raddr (syscpu_ext_ram_raddr),
+        .ext_ram_rdata (syscpu_ext_ram_rdata),
+        .dbg_pc        (sys_dbg_pc),
+        .dbg_a         (sys_dbg_a)
     );
 
     logic module_id_mode;

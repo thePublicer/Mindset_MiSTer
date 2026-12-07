@@ -295,6 +295,10 @@ module mindset_kbd (
     // -------------------------------------------------------------------------
     // Intel i8749 Keyboard MCU (@ 6.000 MHz)
     // -------------------------------------------------------------------------
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [7:0]  kbd_ext_ram_rdata;
+    /* verilator lint_on UNUSEDSIGNAL */
+
     mcs48_upi41 #(
         .IS_UPI41(0)
     ) kbd_mcu (
@@ -321,6 +325,11 @@ module mindset_kbd (
         .host_a0      (1'b0),
         .host_wdata   (8'h00),
         .host_rdata   (kbd_host_rdata),
+        .ext_ram_wr   (1'b0),
+        .ext_ram_addr (7'd0),
+        .ext_ram_wdata(8'd0),
+        .ext_ram_raddr(7'd0),
+        .ext_ram_rdata(kbd_ext_ram_rdata),
         .dbg_pc       (kbd_dbg_pc),
         .dbg_a        (kbd_dbg_a)
     );

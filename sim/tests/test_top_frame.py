@@ -710,4 +710,100 @@ def test_sasi_hd_dma1_boot_cli(tmp_path):
     assert saved[512 + 510 : 512 + 512] == b"\x55\xAA"
 
 
+def test_verilator_sys_nvram_and_power_fail(tmp_path):
+    """Verify Vmindset_top battery-backed NVRAM defaults, --nvram save/reload, and --power-fail."""
+    # Minimal System i8042 ROM: wipe RAM[0x20..0x3F] = 0x01, JMP 0x100, reply to 0x80..0x9F
+    sys_rom = bytearray(2048)
+    sys_rom[0:12] = bytes([
+        0xB8, 0x20, 0xB9, 0x20, 0x23, 0x01, 0xA0, 0x18, 0xE9, 0x04, 0x24, 0x00,
+    ])
+    sys_rom[0x100:0x10C] = bytes([
+        0xD6, 0x00, 0x22, 0x53, 0x1F, 0x43, 0x20, 0xA8, 0xF0, 0x02, 0x24, 0x00,
+    ])
+    sys_rom_path = tmp_path / "sys_nvram_test.rom"
+    sys_rom_path.write_bytes(bytes(sys_rom))
+
+    # Minimal 32 KB BIOS: delay for syscpu cold-init, query 0x9D -> out 0x9070, 0x9E -> out 0x9072, HLT
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray([0xB9, 0xFA, 0x00, 0xE2, 0xFE])  # mov cx, 250; loop $
+    for cmd, out_port in ((0x9D, 0x9070), (0x9E, 0x9072)):
+        w1 = len(code)
+        code += bytes([0xBA, 0x82, 0x82, 0xEC, 0xA8, 0x02, 0x75, (w1 - (len(code) + 8)) & 0xFF])
+        code += bytes([0xB0, cmd, 0xEE])
+        w2 = len(code)
+        code += bytes([0xBA, 0x82, 0x82, 0xEC, 0xA8, 0x01, 0x74, (w2 - (len(code) + 8)) & 0xFF])
+        code += bytes([0xBA, 0x80, 0x82, 0xEC, 0x30, 0xE4])
+        code += bytes([0xBA]) + struct.pack("<H", out_port) + bytes([0xEF])
+    code.append(0xF4)
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "nvram_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+    nvram_path = tmp_path / "sys.nvram"
+
+    # 1) Default battery-backed boot creates 32-byte --nvram with cfg=0x34 (bit 5 set), pos=0x6D
+    res1 = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--sys-rom", str(sys_rom_path),
+            "--nvram", str(nvram_path),
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "50000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res1.stdout, res1.stdout
+    assert "IO WR [9070] = 0034" in res1.stdout, res1.stdout
+    assert "IO WR [9072] = 006D" in res1.stdout, res1.stdout
+    assert nvram_path.exists()
+    saved = bytearray(nvram_path.read_bytes())
+    assert len(saved) == 32 and saved[0x1D] == 0x34 and saved[0x1E] == 0x6D
+
+    # 2) Edit saved NVRAM (cfg=0x76, pos=0x55) and verify reload restores custom values
+    saved[0x1D] = 0x76
+    saved[0x1E] = 0x55
+    nvram_path.write_bytes(bytes(saved))
+    res2 = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--sys-rom", str(sys_rom_path),
+            "--nvram", str(nvram_path),
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "50000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res2.stdout, res2.stdout
+    assert "IO WR [9070] = 0076" in res2.stdout, res2.stdout
+    assert "IO WR [9072] = 0055" in res2.stdout, res2.stdout
+
+    # 3) --power-fail leaves cold-reset 0x01 (bit 5 == 0) untouched
+    res3 = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--sys-rom", str(sys_rom_path),
+            "--power-fail",
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "50000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res3.stdout, res3.stdout
+    assert "IO WR [9070] = 0001" in res3.stdout, res3.stdout
+    assert "IO WR [9072] = 0001" in res3.stdout, res3.stdout
+
+
+
 

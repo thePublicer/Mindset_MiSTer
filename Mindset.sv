@@ -62,6 +62,7 @@ localparam CONF_STR = {
 	"P1O[14],SASI Hard Disk,Disabled,Enabled;",
 	"P1O[12],Cart 1 NVRAM,Disabled,Enabled;",
 	"P1O[13],Cart 2 NVRAM,Disabled,Enabled;",
+	"P1O[15],System NVRAM,Battery (Auto-Boot),Power Fail;",
 	"P2,Audio & Video;",
 	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[6:4],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
@@ -81,6 +82,7 @@ wire  [10:0] ps2_key;
 wire  [24:0] ps2_mouse;
 wire  [15:0] joystick_0;
 wire  [21:0] gamma_bus;
+wire  [64:0] rtc;
 
 wire         ioctl_download;
 wire   [7:0] ioctl_index;
@@ -115,6 +117,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3), .BLKSZ(2)) hps_io
 
 	.buttons(buttons),
 	.status(status),
+	.RTC(rtc),
 
 	.ioctl_download(ioctl_download),
 	.ioctl_index(ioctl_index),
@@ -181,6 +184,10 @@ mindset_top mindset
 	.rs232_en       (status[7]),
 	.sasi_en        (status[14]),
 	.cart_nvram_en  ({status[13], status[12]}),
+	.sys_nvram_en   (~status[15]),
+	.rtc            (rtc),
+	.sys_nvram_raddr(5'd0),
+	.sys_nvram_rdata(),
 
 	.uart_rxd       (UART_RXD),
 	.uart_txd       (UART_TXD),

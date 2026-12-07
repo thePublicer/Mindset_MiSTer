@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -47,6 +48,38 @@ namespace {
 
 constexpr int FRAME_W = 752;
 constexpr int FRAME_H = 480;
+
+uint8_t to_bcd(int v) {
+    if (v < 0) v = 0;
+    if (v > 99) v = 99;
+    return static_cast<uint8_t>(((v / 10) << 4) | (v % 10));
+}
+
+void fill_host_rtc(uint32_t &w0, uint32_t &w1, uint32_t &w2, bool toggle) {
+    std::time_t now = std::time(nullptr);
+    std::tm *lt = std::localtime(&now);
+    if (!lt) {
+        w0 = 0;
+        w1 = 0;
+        w2 = 0;
+        return;
+    }
+    uint8_t sec  = to_bcd(lt->tm_sec % 60);
+    uint8_t min  = to_bcd(lt->tm_min % 60);
+    uint8_t hour = to_bcd(lt->tm_hour % 24);
+    uint8_t day  = to_bcd(lt->tm_mday);
+    uint8_t mon  = to_bcd(lt->tm_mon + 1);
+    uint8_t year = to_bcd(lt->tm_year % 100);
+    uint8_t dow  = static_cast<uint8_t>(lt->tm_wday & 7); // 0=Sun..6=Sat (MiSTer hps_io)
+    w0 = static_cast<uint32_t>(sec)
+       | (static_cast<uint32_t>(min) << 8)
+       | (static_cast<uint32_t>(hour) << 16)
+       | (static_cast<uint32_t>(day) << 24);
+    w1 = static_cast<uint32_t>(mon)
+       | (static_cast<uint32_t>(year) << 8)
+       | (static_cast<uint32_t>(dow) << 16);
+    w2 = toggle ? 1U : 0U;
+}
 
 bool read_file(const std::string &path, std::vector<uint8_t> &out) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -414,6 +447,8 @@ int main(int argc, char **argv) {
     std::string cart_lo_path[2];
     std::string cart_hi_path[2];
     bool cart_nvram_en[2] = {false, false};
+    std::string nvram_path;
+    bool sys_nvram_en = true;
     std::string screenshot_path;
     std::string wav_path;
     std::string trace_path;
@@ -482,6 +517,10 @@ int main(int argc, char **argv) {
             if (!take_val(snd_rom_path)) return 1;
         } else if (arg == "--kbd-rom") {
             if (!take_val(kbd_rom_path)) return 1;
+        } else if (arg == "--nvram") {
+            if (!take_val(nvram_path)) return 1;
+        } else if (arg == "--power-fail") {
+            sys_nvram_en = false;
         } else if (arg == "--floppy-a") {
             if (!take_val(floppy_path[0])) return 1;
         } else if (arg == "--floppy-b") {
@@ -589,6 +628,7 @@ int main(int argc, char **argv) {
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
+                      << "                    [--nvram <sys.nvram>] [--power-fail]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
                       << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
                       << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram]\n"
@@ -733,6 +773,30 @@ int main(int argc, char **argv) {
                     hd_readonly ? ", read-only" : "");
     }
 
+    std::vector<uint8_t> nvram_data;
+    if (!nvram_path.empty()) {
+        std::ifstream nvf(nvram_path, std::ios::binary | std::ios::ate);
+        if (nvf) {
+            std::streamsize sz = nvf.tellg();
+            nvf.seekg(0, std::ios::beg);
+            if (sz >= 32) {
+                nvram_data.resize(32);
+                if (nvf.read(reinterpret_cast<char *>(nvram_data.data()), 32)) {
+                    std::printf("Loaded System NVRAM: %s (32 bytes, cfg=0x%02X, pos=0x%02X)\n",
+                                nvram_path.c_str(), nvram_data[0x1D], nvram_data[0x1E]);
+                } else {
+                    nvram_data.clear();
+                }
+            } else {
+                std::cerr << "Warning: NVRAM file " << nvram_path
+                          << " is smaller than 32 bytes; using battery defaults.\n";
+            }
+        } else {
+            std::printf("System NVRAM: %s not found; using battery defaults (will save on exit)\n",
+                        nvram_path.c_str());
+        }
+    }
+
     mindset_rs232::Rs232Bridge rs232_bridge;
     if (!rs232_bridge.init(rs232_mode, rs232_tcp_port, rs232_baud, log_rs232)) {
         return 1;
@@ -744,7 +808,11 @@ int main(int argc, char **argv) {
         if (!sdl.init(FRAME_W, FRAME_H, gui_scale, enable_audio, audio_rate, grab_mouse)) {
             return 1;
         }
-        std::printf("SDL2 GUI ready. Press Alt+F12 or Ctrl+Shift+A to exit Mindset System Configuration and boot.\n");
+        if (sys_nvram_en) {
+            std::printf("SDL2 GUI ready. Battery-backed NVRAM/RTC active (auto-boot; press F11 for System Config).\n");
+        } else {
+            std::printf("SDL2 GUI ready (--power-fail). Press Alt+F12 or Ctrl+Shift+A to exit System Configuration and boot.\n");
+        }
     }
 #endif
 
@@ -793,6 +861,19 @@ int main(int argc, char **argv) {
     top.rs232_en = rs232_en ? 1 : 0;
     top.sasi_en = sasi_en ? 1 : 0;
     top.cart_nvram_en = (cart_nvram_en[0] ? 1 : 0) | (cart_nvram_en[1] ? 2 : 0);
+    top.sys_nvram_en = sys_nvram_en ? 1 : 0;
+    top.sys_nvram_raddr = 0;
+    if (sys_nvram_en) {
+        uint32_t rw0 = 0, rw1 = 0, rw2 = 0;
+        fill_host_rtc(rw0, rw1, rw2, false);
+        top.rtc[0] = rw0;
+        top.rtc[1] = rw1;
+        top.rtc[2] = rw2;
+    } else {
+        top.rtc[0] = 0;
+        top.rtc[1] = 0;
+        top.rtc[2] = 0;
+    }
     top.uart_rxd = 1;
     top.uart_cts = 0;
     top.uart_dsr = 0;
@@ -842,13 +923,14 @@ int main(int argc, char **argv) {
         }
     };
 
-    // Load ROMs via ioctl_download while in reset
+    // Load ROMs and optional System NVRAM via ioctl_download while in reset
     load_rom(0, bios_data);
     load_rom(1, sys_rom_data);
     load_rom(2, snd_rom_data);
     load_rom(3, kbd_rom_data);
     load_rom(4, cart_data[0]);
     load_rom(5, cart_data[1]);
+    load_rom(6, nvram_data);
 
     // Release reset and mount any floppy images
     top.reset = 0;
@@ -1172,6 +1254,23 @@ int main(int argc, char **argv) {
                         hd_path.c_str(), hd_data.size());
         } else {
             std::cerr << "Warning: failed to write back modified HD image: " << hd_path << "\n";
+        }
+    }
+
+    if (sys_nvram_en && !nvram_path.empty()) {
+        uint8_t nvram_out[32];
+        for (uint8_t i = 0; i < 32; ++i) {
+            top.sys_nvram_raddr = i;
+            top.eval();
+            nvram_out[i] = top.sys_nvram_rdata;
+        }
+        std::ofstream nvf(nvram_path, std::ios::binary | std::ios::trunc);
+        if (nvf) {
+            nvf.write(reinterpret_cast<const char *>(nvram_out), 32);
+            std::printf("Saved System NVRAM: %s (32 bytes, cfg=0x%02X, pos=0x%02X)\n",
+                        nvram_path.c_str(), nvram_out[0x1D], nvram_out[0x1E]);
+        } else {
+            std::cerr << "Warning: failed to write System NVRAM file: " << nvram_path << "\n";
         }
     }
 
