@@ -86,8 +86,32 @@ open("boot.rom", "wb").write(out)
 - **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
 - **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
 - **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images, e.g. Mindset Hard Disk BIOS v1.02)
-- **Hardware**: Stereo Sound Module (Enabled/Disabled), RS-232 Serial Module (Enabled/Disabled), SASI Hard Disk (Enabled/Disabled), Cart 1 NVRAM (Disabled/Enabled), Cart 2 NVRAM (Disabled/Enabled)
+- **Hardware** *(all optional expansion modules default to Disabled)*: Stereo Sound Module (Disabled/Enabled), RS-232 Serial Module (Disabled/Enabled), SASI Hard Disk (Disabled/Enabled), Cart 1 NVRAM (Disabled/Enabled), Cart 2 NVRAM (Disabled/Enabled)
 - **Audio & Video**: Aspect ratio (Original 4:3, Full Screen, Custom), Integer Scaling (`video_freak`), Scanlines (None/25%/50%/75%), Stereo Mix (None/25%/50%/100%), Gamma Correction (`video_mixer`)
+
+## Hard Disk Images (`C:`)
+
+The Slot 2 SASI Hard Disk module auto-detects the Mindset Hard Disk BIOS v1.02 drive geometry from the raw `.hdv` / `.img` file size:
+
+| Drive Type | Geometry (C × H × S × 512 B) | Exact Size (Bytes) | Auto-Detect Range | Notes |
+| --- | --- | ---: | --- | --- |
+| **Type 0** (ST-412 10 MB) | `306 × 4 × 17 × 512` | `10,653,696` | `≤ 12 MB` | Classic 10 MB MFM drive |
+| **Type 2** (Microscience HH-725 20 MB) | `612 × 4 × 17 × 512` | `21,307,392` | `12 MB – 30 MB` | Recommended Mindset 20 MB drive |
+| **Type 3** (57 MB) | `841 × 8 × 17 × 512` | `58,560,512` | `> 30 MB` | Large SASI drive (DOS 2.x/3.x partition max is 16–32 MB) |
+
+Create a blank 20 MB HH-725 raw image:
+```bash
+# Linux / macOS
+truncate -s 21307392 hh725_20mb.hdv
+# (or: dd if=/dev/zero of=hh725_20mb.hdv bs=512 count=41616)
+
+# Windows (PowerShell / cmd)
+fsutil file createnew hh725_20mb.hdv 21307392
+
+# Any OS with Python 3
+python3 -c 'open("hh725_20mb.hdv", "wb").truncate(612 * 4 * 17 * 512)'
+```
+Then boot with the Hard Disk BIOS v1.02 cartridge in Cart 1 (`--cart1-lo ... --cart1-hi ...`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.img`), and run `FDISK` → reboot → `FORMAT C: /S`.
 
 ## Simulation & Verification (Linux, macOS & Windows)
 
@@ -152,16 +176,16 @@ make -C sim clean && make -C sim sim TRACE=0
 - `--gui` (or `--sdl`): Open real-time SDL2 video/audio/input window
 - `--scale <N>`: Initial integer window scale (resizable with aspect lock)
 - `--composite` (or `--ntsc`) / `--ntsc-hue <deg>`: Enable optional NTSC composite color-artifact & CRT gamma preview filter (default hue `0°`)
-- `--no-stereo` / `--no-rs232` / `--no-sasi`: Disable optional Slot 0 Stereo Sound, Slot 1 RS-232 Serial, or Slot 2 SASI Hard Disk modules
+- `--stereo` / `--rs232` / `--sasi` *(all disabled by default)*: Enable optional Slot 0 Stereo Sound, Slot 1 RS-232 Serial, or Slot 2 SASI Hard Disk modules (`--no-stereo`, `--no-rs232`, `--no-sasi` explicitly force them off; `--rs232-loopback`/`--rs232-tcp` auto-enable RS-232 and `--hd` auto-enables SASI)
 - `--no-audio` / `--audio-rate <Hz>`: Mute/disable live audio or select sample rate (default `48000`)
 - `--wav <out.wav>`: Record 48 kHz 16-bit stereo PCM audio output to a WAV file
 - `--mouse-grab`: Capture mouse on startup
 - `--floppy-a <file>` / `--floppy-b <file>`: Mount raw `.IMG`/`.DSK` or ImageDisk `.IMD` floppy images
-- `--hd <file>` / `--hd-ro`: Mount a raw `.HDV`/`.IMG` SASI hard disk image as Drive `C:` (auto-detects 10 MB ST-412 / 20 MB HH-725 / 57 MB; persists writes on exit unless `--hd-ro`)
+- `--hd <file>` / `--hd-ro`: Mount a raw `.HDV`/`.IMG` SASI hard disk image as Drive `C:` (auto-enables Slot 2 SASI; auto-detects 10 MB ST-412 / 20 MB HH-725 / 57 MB; persists writes on exit unless `--hd-ro`)
 - `--cart1 <file>` / `--cart1-lo <lo> --cart1-hi <hi>` / `--cart1-nvram`: Load Left Cart 1 (`0x80000`, up to 64 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0x80000` pure or `0x90000` 4 KB hybrid)
 - `--cart2 <file>` / `--cart2-lo <lo> --cart2-hi <hi>` / `--cart2-nvram`: Load Right Cart 2 (`0xC0000`, up to 32 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0xC0000` pure or `0xD0000` 4 KB hybrid)
-- `--rs232-loopback`: Wire Slot 1 RS-232 external loopback (`TXD→RXD`, `RTS→CTS`, `DTR→DSR`)
-- `--rs232-tcp <port>` / `--rs232-baud <rate>`: Bridge Slot 1 RS-232 UART to a local TCP server (`127.0.0.1:<port>`, 8N1, default `9600` baud) for `nc` / `telnet` / terminal / serial-modem tools
+- `--rs232-loopback`: Auto-enable Slot 1 RS-232 and wire external loopback (`TXD→RXD`, `RTS→CTS`, `DTR→DSR`)
+- `--rs232-tcp <port>` / `--rs232-baud <rate>`: Auto-enable Slot 1 RS-232 and bridge UART to a local TCP server (`127.0.0.1:<port>`, 8N1, default `9600` baud) for `nc` / `telnet` / terminal / serial-modem tools
 - `--log-io`, `--log-fdc`, `--log-pcb`, `--log-vdp`, `--log-gcp`, `--log-snd`, `--log-rs232`, `--log-sasi`: Print subsystem I/O and diagnostic traces to stdout
 - **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
 - **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release

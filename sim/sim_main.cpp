@@ -429,9 +429,11 @@ int main(int argc, char **argv) {
     bool log_snd = false;
     bool log_rs232 = false;
     bool log_sasi = false;
-    bool stereo_en = true;
-    bool rs232_en = true;
-    bool sasi_en = true;
+    bool stereo_en = false;
+    bool rs232_en = false;
+    bool sasi_en = false;
+    bool no_rs232_explicit = false;
+    bool no_sasi_explicit = false;
     mindset_rs232::Rs232Bridge::Mode rs232_mode = mindset_rs232::Rs232Bridge::Mode::IDLE;
     int rs232_tcp_port = 0;
     int rs232_baud = 9600;
@@ -486,10 +488,15 @@ int main(int argc, char **argv) {
             if (!take_val(floppy_path[1])) return 1;
         } else if (arg == "--hd" || arg == "--hdd") {
             if (!take_val(hd_path)) return 1;
+            if (!no_sasi_explicit) sasi_en = true;
         } else if (arg == "--hd-ro") {
             hd_readonly = true;
+        } else if (arg == "--sasi") {
+            sasi_en = true;
+            no_sasi_explicit = false;
         } else if (arg == "--no-sasi") {
             sasi_en = false;
+            no_sasi_explicit = true;
         } else if (arg == "--cart1") {
             if (!take_val(cart_path[0])) return 1;
         } else if (arg == "--cart1-lo") {
@@ -506,11 +513,18 @@ int main(int argc, char **argv) {
             if (!take_val(cart_hi_path[1])) return 1;
         } else if (arg == "--cart2-nvram") {
             cart_nvram_en[1] = true;
+        } else if (arg == "--stereo") {
+            stereo_en = true;
         } else if (arg == "--no-stereo") {
             stereo_en = false;
+        } else if (arg == "--rs232") {
+            rs232_en = true;
+            no_rs232_explicit = false;
         } else if (arg == "--no-rs232") {
             rs232_en = false;
+            no_rs232_explicit = true;
         } else if (arg == "--rs232-loopback") {
+            if (!no_rs232_explicit) rs232_en = true;
             rs232_mode = mindset_rs232::Rs232Bridge::Mode::LOOPBACK;
         } else if (arg == "--rs232-tcp") {
             if (!take_val(val)) return 1;
@@ -519,6 +533,7 @@ int main(int argc, char **argv) {
                 std::cerr << "Error: invalid TCP port for --rs232-tcp: " << val << "\n";
                 return 1;
             }
+            if (!no_rs232_explicit) rs232_en = true;
             rs232_mode = mindset_rs232::Rs232Bridge::Mode::TCP;
         } else if (arg == "--rs232-baud") {
             if (!take_val(val)) return 1;
@@ -575,11 +590,11 @@ int main(int argc, char **argv) {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
-                      << "                    [--hd <disk.hdv> [--hd-ro]] [--no-sasi]\n"
+                      << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
                       << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram]\n"
                       << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram]\n"
-                      << "                    [--no-rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>]]\n"
-                      << "                    [--no-stereo] [--composite [--ntsc-hue <deg>]]\n"
+                      << "                    [--rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>] | --no-rs232]\n"
+                      << "                    [--stereo | --no-stereo] [--composite [--ntsc-hue <deg>]]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
                       << "                    [--screenshot <out.png>] [--wav <out.wav>] [--trace <out.vcd>]\n"
