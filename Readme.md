@@ -25,7 +25,7 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
 | **Sound (`i8042` + Stereo Module)** | Verified (Sim) | Exact `12.000 MHz` Sound MCU clock, 4-voice TDM synthesis, multiplier-free 4-pole analog reconstruction LPF (`375 kHz`), pitch & tempo verified against real Mindset hardware recordings |
 | **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`) & Keyboard `i8749` (`6.000 MHz`); full 11×9 PS/2 keyboard matrix, PS/2 mouse, and joystick |
 | **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` (incl. Vyper Track 0 Sector 12, Odesta Chess 7.0 Track 0 `0x82`/`0x83`, and GW-BASIC Track 40 `0x90` copy-protection) + direct `.IMD` decoding in simulator |
-| **SASI Hard Disk (Xebec S1410)** | Verified (Sim) | Slot 2 (`0x8100–0x813F`, ID `0x6F`) SASI adapter + Xebec S1410 controller on MiSTer `VD2` (`C:`): auto-detects 10 MB ST-412, 20 MB Microscience HH-725, and 57 MB geometries; 80186 DMA1 sector R/W + persistent write-back |
+| **SASI Hard Disk (Xebec S1410)** | Verified (Sim) | Slot 2 (`0x8100–0x813F`, ID `0xEF`) SASI adapter + Xebec S1410 controller on MiSTer `VD2` (`C:`): auto-detects 10 MB ST-412, 20 MB Microscience HH-725, and 57 MB geometries; 80186 DMA1 sector R/W + persistent write-back |
 | **Front Cartridge Slots (Cart 1 & 2)** | Verified (Sim) | Left (`0x80000–0x8FFFF`, 64 KB) & Right (`0xC0000–0xCFFFF`, 32 KB) ROM / pure NVRAM + 4 KB hybrid NVRAM (`0x90000`/`0xD0000`); flat `.ROM`/`.BIN` or split LO/HI EPROMs (incl. Mindset Hard Disk BIOS v1.02) |
 | **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC hardware trap (`0x0000–0x7FFF`), Slot 1 INS8250 RS-232 module wired to 80186 `INT0` IRQ, plus simulator TCP (`--rs232-tcp`) & loopback (`--rs232-loopback`) bridge |
 | **Software Tested (Sim)** | Working | Mindset v1.7 BIOS POST & System Configuration utility, **Mindset Hard Disk BIOS v1.02** (`C:` boot), **MS-DOS**, **Mindset GW-BASIC** (Track 40 `R=0x90` master disk check), **Vyper** (1984 Synapse Software — boot, 3D/cockpit graphics, and 4-voice soundtrack), and **Odesta Chess 7.0** (copy-protected `.IMD`/`.IMG` loader) |
@@ -46,8 +46,8 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
   - **Keyboard / Mouse / Joystick MCU** (`i8749`, `rtl/mindset_kbd.sv`, `6.000 MHz`): Full 11×9 PS/2 keyboard matrix, nibble-latched PS/2 mouse deltas/buttons, and MiSTer joystick mapping
 - **Storage & Expansion**:
   - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VD0`/`VD1`, `BLKSZ=2`), auto-detecting single-sided (160/180 KB, Vyper Track 0 10-sector / Sector 12, and Odesta Chess 7.0 Track 0 high-bit `0x82`/`0x83` sector IDs) and double-sided (320/360/720 KB, GW-BASIC `369,664`-byte 360 KB + Track 40 `R=0x90`, 1.2/1.44 MB) raw `.IMG`/`.DSK` images (plus direct ImageDisk `.IMD` decoding in the Verilator simulator)
-  - **Optional SASI Hard Disk Module** (`rtl/mindset_sasi_hd.sv`, Slot 2 `0x8100–0x813F`, ID `0x6F`): Mindset SASI expansion adapter + Xebec S1410 controller on MiSTer `hps_io` (`VD2`, `Hard Disk C:`), auto-detecting Type 0 (`306×4×17` 10 MB ST-412), Type 2 (`612×4×17` 20 MB Microscience HH-725), and Type 3 (`841×8×17` 57 MB) geometries with 80186 DMA1 sector transfers
-  - **IBM PC Hardware I/O Trap** (`rtl/mindset_iotrap.sv`, `0x0000–0x7FFF`, `0x8040` DMA1 FIFO, `0x8048` IRQ clear)
+  - **Optional SASI Hard Disk Module** (`rtl/mindset_sasi_hd.sv`, Slot 2 `0x8100–0x813F`, ID `0xEF`): Mindset SASI expansion adapter + Xebec S1410 controller on MiSTer `hps_io` (`VD2`, `Hard Disk C:`), auto-detecting Type 0 (`306×4×17` 10 MB ST-412), Type 2 (`612×4×17` 20 MB Microscience HH-725), and Type 3 (`841×8×17` 57 MB) geometries with 80186 DMA1 sector transfers
+  - **IBM PC Hardware I/O Trap** (`rtl/mindset_iotrap.sv`, `0x0000–0x7FFF`, `0x8040` DMA1 FIFO, `0x8044`/`0x804C` enable/disable, `0x8048` IRQ clear)
   - **Optional RS-232 Serial Module** (`rtl/mindset_rs232.sv`, Slot 1 `0x80C0–0x80FF`, ID `0x73`/`0xF3`): INS8250-compatible UART wired to 80186 `INT0` IRQ and MiSTer `UART_*` (plus TCP/loopback bridge in simulator)
   - **Dual Front Cartridge Slots**: Left Cart 1 (`0x80000–0x8FFFF` 64 KB ROM/NVRAM + `0x90000` 4 KB hybrid NVRAM) and Right Cart 2 (`0xC0000–0xCFFFF` 32 KB ROM/NVRAM + `0xD0000` 4 KB hybrid NVRAM)
 - **Clocks** (`rtl/mindset_clocks.sv`): Single `28.636363 MHz` (`315/11 MHz` exact integer-N PLL) master clock with exact clock enables (`14.318 MHz`, `12.000 MHz`, `8.000 MHz`, `7.159 MHz`, `6.000 MHz`)
@@ -111,7 +111,7 @@ fsutil file createnew hh725_20mb.hdv 21307392
 # Any OS with Python 3
 python3 -c 'open("hh725_20mb.hdv", "wb").truncate(612 * 4 * 17 * 512)'
 ```
-Then boot with the Hard Disk BIOS v1.02 cartridge in Cart 1 (`--cart1-lo ... --cart1-hi ...`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.img`), and run `FDISK` → reboot → `FORMAT C: /S`.
+Then boot with the Hard Disk BIOS v1.02 cartridge in Cart 1 (`--cart1-lo Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin --cart1-hi Mindset-HardDisk-Cart-HI-U1-27C64-0375.bin`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.imd`). Keep `1. Cart 1` first in System Configuration `Program Load Priority` so `Hard Disk BIOS Installed. Version 1.02` initializes `INT 13h` before booting MS-DOS (allow the BIOS ~24 s Mindset-time cold spin-up / ~6 s warm `Ctrl+Alt+Del` probe for the SASI target & LUN scan to finish and print `Fixed disk 0 has 1 drives.`), then run `FDISK` → reboot → `HFORMAT C: /S` (or `FORMAT C: /S`).
 
 ## Simulation & Verification (Linux, macOS & Windows)
 

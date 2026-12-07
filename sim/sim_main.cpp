@@ -674,12 +674,31 @@ int main(int argc, char **argv) {
         }
         if (!cart_data[c].empty()) {
             const size_t orig_sz = cart_data[c].size();
+            bool valid_hdr = (orig_sz >= 8 && cart_data[c][0] == 0x41 && cart_data[c][1] == 0x44);
+            bool swapped_hdr = (orig_sz >= 8 && cart_data[c][0] == 0x44 && cart_data[c][1] == 0x41);
+            bool concat_hdr = (!valid_hdr && orig_sz >= 8192 && (orig_sz & 1U) == 0 &&
+                               cart_data[c][0] == 0x41 && cart_data[c][orig_sz / 2] == 0x44);
+            uint16_t flags = (orig_sz >= 4)
+                ? static_cast<uint16_t>(cart_data[c][2] | (cart_data[c][3] << 8))
+                : 0;
             if (cart_data[c].size() < slot_max) {
                 cart_data[c].resize(slot_max, 0xFF);
             }
-            std::printf("Loaded Cart %d (%s): %zu bytes%s\n",
+            std::printf("Loaded Cart %d (%s): %zu bytes%s%s\n",
                         c + 1, (c == 0) ? "0x80000" : "0xC0000", orig_sz,
-                        cart_nvram_en[c] ? " + 4 KB NVRAM" : "");
+                        cart_nvram_en[c] ? " + 4 KB NVRAM" : "",
+                        valid_hdr ? ((flags & 0x0010U) ? " (Mindset ROM \"AD\", bootable)" : " (Mindset ROM \"AD\")") : "");
+            if (swapped_hdr) {
+                std::fprintf(stderr,
+                             "Warning: Cart %d starts with \"DA\" (0x44 0x41) instead of Mindset magic \"AD\" (0x41 0x44) -- "
+                             "--cart%d-lo and --cart%d-hi appear swapped!\n",
+                             c + 1, c + 1, c + 1);
+            } else if (concat_hdr) {
+                std::fprintf(stderr,
+                             "Warning: Cart %d looks like concatenated LO+HI EPROM halves instead of byte-interleaved ROM -- "
+                             "pass --cart%d-lo <LO> --cart%d-hi <HI> so the BIOS recognizes \"AD\"!\n",
+                             c + 1, c + 1, c + 1);
+            }
         } else if (cart_nvram_en[c]) {
             std::printf("Enabled Cart %d (%s): %zu KB NVRAM\n",
                         c + 1, (c == 0) ? "0x80000" : "0xC0000", slot_max / static_cast<size_t>(1024));

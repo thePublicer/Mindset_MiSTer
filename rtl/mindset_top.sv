@@ -746,7 +746,9 @@ module mindset_top #(
     // Decode Mindset I/O Peripherals:
     //   0x0000 - 0x7FFF : IBM PC Hardware I/O Trap (CPU accesses only)
     //   0x8040 - 0x8041 : Trap DMA1 FIFO Read
-    //   0x8048 - 0x8049 : Trap Interrupt Clear
+    //   0x8044 - 0x8045 : Trap Enable (W)
+    //   0x8048 - 0x8049 : Trap Interrupt Clear (R)
+    //   0x804C - 0x804D : Trap Disable (R)
     //   0x8050          : FDC Control (W)
     //   0x8054          : FDC DMA Data (RW)
     //   0x8058 - 0x8059 : FDC DMA Terminal Count (W, 16-bit)
@@ -755,14 +757,16 @@ module mindset_top #(
     //   0x8062          : i8272A Command/Data/Result FIFO (RW)
     //   0x8080 - 0x80BF : Slot 0 Stereo Sound Module (ID 0x13 or i8042)
     //   0x80C0 - 0x80FF : Slot 1 RS-232 Serial Module (ID 0x73/0xF3 or INS8250)
-    //   0x8100 - 0x813F : Slot 2 SASI Hard Disk Module (ID 0x6F or Xebec S1410)
+    //   0x8100 - 0x813F : Slot 2 SASI Hard Disk Module (ID 0xEF or Xebec S1410)
     //   0x8280 - 0x8283 : System MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x82A0 - 0x82A3 : On-board Sound MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x8300 - 0x8301 : GCP Blitter
     //   0x8320 - 0x8323 : VDP
     logic trap_win_sel;
     logic trap_dma_sel;
+    logic trap_en_sel;
     logic trap_clr_sel;
+    logic trap_dis_sel;
     logic fdc_ctrl_sel;
     logic fdc_dma_sel;
     logic fdc_dma_cnt_sel;
@@ -779,7 +783,9 @@ module mindset_top #(
 
     assign trap_win_sel    = (io_bus_addr[15] == 1'b0) && !io_grant_dma;
     assign trap_dma_sel    = (io_bus_addr[15:1] == 15'h4020);
+    assign trap_en_sel     = (io_bus_addr[15:1] == 15'h4022);
     assign trap_clr_sel    = (io_bus_addr[15:1] == 15'h4024);
+    assign trap_dis_sel    = (io_bus_addr[15:1] == 15'h4026);
     assign fdc_ctrl_sel    = (io_bus_addr[15:1] == 15'h4028);
     assign fdc_dma_sel     = (io_bus_addr[15:1] == 15'h402A);
     assign fdc_dma_cnt_sel = (io_bus_addr[15:1] == 15'h402C);
@@ -795,7 +801,7 @@ module mindset_top #(
     assign gcp_io_sel      = (io_bus_addr[15:1] == 15'h4180);
 
     // Single-cycle I/O slave strobes
-    logic        trap_access_stb, trap_dma_rd_stb, trap_clr_stb;
+    logic        trap_access_stb, trap_dma_rd_stb, trap_en_stb, trap_clr_stb, trap_dis_stb;
     logic [15:0] trap_dma_rdata;
 
     logic        fdc_ctrl_wr_stb, fdc_dma_rd_stb, fdc_dma_wr_stb;
@@ -818,7 +824,9 @@ module mindset_top #(
 
     assign trap_access_stb    = io_start && trap_win_sel;
     assign trap_dma_rd_stb    = io_start && trap_dma_sel    && !io_bus_wr_en;
+    assign trap_en_stb        = io_start && trap_en_sel     &&  io_bus_wr_en;
     assign trap_clr_stb       = io_start && trap_clr_sel    && !io_bus_wr_en;
+    assign trap_dis_stb       = io_start && trap_dis_sel    && !io_bus_wr_en;
 
     assign fdc_ctrl_wr_stb    = io_start && fdc_ctrl_sel    &&  io_bus_wr_en && io_bus_bytesel[0];
     assign fdc_dma_rd_stb     = io_start && fdc_dma_sel     && !io_bus_wr_en && io_bus_bytesel[0];
@@ -1133,20 +1141,22 @@ module mindset_top #(
     );
 
     // -------------------------------------------------------------------------
-    // IBM PC Hardware I/O Trap (0x0000-0x7FFF, 0x8040 DMA1 FIFO, 0x8048 IRQ clr)
+    // IBM PC Hardware I/O Trap (0x0000-0x7FFF, 0x8040 DMA1, 0x8044/8048/804C)
     // -------------------------------------------------------------------------
     mindset_iotrap iotrap (
-        .clk         (clk_sys),
-        .reset       (cpu_reset),
-        .trap_access (trap_access_stb),
-        .trap_wr_en  (io_bus_wr_en),
-        .trap_addr   ({io_bus_addr[14:1], (io_bus_bytesel == 2'b10)}),
-        .trap_wdata  (io_bus_wdata),
-        .dma_rd      (trap_dma_rd_stb),
-        .dma_rdata   (trap_dma_rdata),
-        .irq_clr     (trap_clr_stb),
-        .trap_drq    (trap_drq),
-        .trap_int    (trap_int)
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .trap_access  (trap_access_stb),
+        .trap_wr_en   (io_bus_wr_en),
+        .trap_addr    ({io_bus_addr[14:1], (io_bus_bytesel == 2'b10)}),
+        .trap_wdata   (io_bus_wdata),
+        .dma_rd       (trap_dma_rd_stb),
+        .dma_rdata    (trap_dma_rdata),
+        .trap_enable  (trap_en_stb),
+        .irq_clr      (trap_clr_stb),
+        .trap_disable (trap_dis_stb),
+        .trap_drq     (trap_drq),
+        .trap_int     (trap_int)
     );
 
     // -------------------------------------------------------------------------
@@ -1213,7 +1223,7 @@ module mindset_top #(
     );
 
     // -------------------------------------------------------------------------
-    // Optional Slot 2 SASI Hard Disk Module (Xebec S1410, 0x8100 - 0x813F, ID 0x6F)
+    // Optional Slot 2 SASI Hard Disk Module (Xebec S1410, 0x8100 - 0x813F, ID 0xEF)
     // -------------------------------------------------------------------------
     mindset_sasi_hd sasi_hd (
         .clk            (clk_sys),

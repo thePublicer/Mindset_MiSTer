@@ -5,7 +5,9 @@
 //  Decoded from Mindset SASI Adapter Schematic & Hard Disk BIOS v1.02 ROM:
 //    - Slot 2 I/O window: 0x8100 - 0x813F (umask16 0x00FF)
 //    - Module ID mode (module_id_mode == 1):
-//        Reads return 0x6F when enabled & image mounted, else 0x00
+//        Reads return 0xEF when enabled & image mounted, else 0x00
+//        (Hard Disk BIOS v1.02 checks (id & 0x7F) == 0x6F; 725_FMT.COM &
+//        1410SAME.EXE compare strictly against 0xEF)
 //    - Normal mode (module_id_mode == 0), reg_sel = io_bus_addr[5:4]:
 //        +0x00 (W): Clear/abort transfer & return SASI bus to idle
 //        +0x10 (W): Pulse SASI *RESET (reset controller & sense status)
@@ -242,7 +244,7 @@ module mindset_sasi_hd (
         if (!active_en) begin
             host_rdata = 8'h00;
         end else if (module_id_mode) begin
-            host_rdata = 8'h6F;
+            host_rdata = 8'hEF;
         end else begin
             case (reg_sel)
                 2'd1:    host_rdata = sasi_status_reg;

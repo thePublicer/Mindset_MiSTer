@@ -589,8 +589,23 @@ def test_rs232_loopback_and_cart_cli(tmp_path):
         check=True,
     )
     assert "halted=1" in res.stdout, res.stdout
-    assert "Loaded Cart 1 (0x80000): 8192 bytes + 4 KB NVRAM" in res.stdout, res.stdout
+    assert 'Loaded Cart 1 (0x80000): 8192 bytes + 4 KB NVRAM (Mindset ROM "AD", bootable)' in res.stdout, res.stdout
     assert "RS-232 TX->HOST: 0x4D 'M'" in res.stdout, res.stdout
+
+    # Swapping --cart1-lo and --cart1-hi should emit a clear diagnostic warning
+    res_swap = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--cart1-lo", str(hi_path),
+            "--cart1-hi", str(lo_path),
+            "--cycles", "100",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "appear swapped" in res_swap.stderr, res_swap.stderr
 
 
 def test_sasi_hd_dma1_boot_cli(tmp_path):

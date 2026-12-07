@@ -602,13 +602,20 @@ def build_phase6_iotrap_fdc_rom() -> bytes:
     out16(code, 0xFF38, 0x0001)                 # I0CON: unmask INT0, pri 1
     code += bytes([0xFB])                       # sti
 
-    # ---- Part 1: IBM PC I/O Trap (OUT 0x03D8, 0x1234 -> DMA1 0x8040 -> RAM 0x0600 -> INT0) ----
+    # ---- Part 1: IBM PC I/O Trap (0x804C disable / 0x8044 enable + OUT 0x03D8 -> DMA1 -> INT0) ----
+    # Disable I/O trap via read of 0x804C; OUT 0x0000 must NOT trigger trap/DRQ1/INT0
+    code += bytes([0xBA]) + struct.pack("<H", 0x804C)
+    code += bytes([0xEC])                       # in al, 0x804C (disable I/O trap & flush FIFO)
+    out16(code, 0x0000, 0xDEAD)                 # Must be ignored while trap disabled!
+
+    # Program DMA1 for trapped I/O FIFO (0x8040 -> RAM 0x0600) and re-enable via OUT 0x8044
     out16(code, 0xFFD0, 0x8040)                 # D1SRCL = 0x8040 (IO)
     out16(code, 0xFFD2, 0x0000)                 # D1SRCH = 0
     out16(code, 0xFFD4, 0x0600)                 # D1DSTL = 0x0600 (RAM)
     out16(code, 0xFFD6, 0x0000)                 # D1DSTH = 0
     out16(code, 0xFFD8, 0x0002)                 # D1TC   = 2 words
     out16(code, 0xFFDA, 0xA247)                 # D1CON  = Mem dst inc, IO src fix, TC, DRQ1, START, WORD
+    out16(code, 0x8044, 0x8040)                 # Enable I/O trap
 
     # Trigger IBM PC I/O trap write at 0x03D8
     out16(code, 0x03D8, 0x1234)

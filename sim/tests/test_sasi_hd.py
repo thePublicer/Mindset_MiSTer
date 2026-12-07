@@ -110,7 +110,7 @@ async def read_status_msg(dut) -> tuple[int, int]:
 
 @cocotb.test()
 async def test_sasi_id_geometry_and_diagnostics(dut):
-    """Verify Module ID 0x6F, DIP switch geometry auto-detect, LUN 0/1 probe, Init, and Sector Buffer."""
+    """Verify Module ID 0xEF, DIP switch geometry auto-detect, LUN 0/1 probe, Init, and Sector Buffer."""
     cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     await reset_dut(dut)
 
@@ -118,9 +118,9 @@ async def test_sasi_id_geometry_and_diagnostics(dut):
     dut.module_id_mode.value = 1
     assert await host_read(dut, 0) == 0x00
 
-    # Mount 10 MB ST-412 (306x4x17x512 = 10,653,696 B) -> ID 0x6F, DIP 0x7F (Type 0)
+    # Mount 10 MB ST-412 (306x4x17x512 = 10,653,696 B) -> ID 0xEF, DIP 0x7F (Type 0)
     await mount_hd(dut, 306 * 4 * 17 * 512)
-    assert await host_read(dut, 0) == 0x6F
+    assert await host_read(dut, 0) == 0xEF
     dut.module_id_mode.value = 0
     assert await host_read(dut, 2) == 0x7F
 
