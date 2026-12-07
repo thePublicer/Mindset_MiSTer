@@ -1,0 +1,86 @@
+# ROMs, MiSTer OSD & Storage Setup
+
+[← Back to README](../Readme.md)
+
+## ROM Setup (`boot.rom`)
+
+Place a concatenated **38 KB** `boot.rom` in `/media/fat/games/Mindset/boot.rom` built from the MAME `mindset` ROM set:
+
+| Offset | Size | ROM | MAME Filename | CRC32 |
+| --- | --- | --- | --- | --- |
+| `0x0000–0x7FFF` | 32 KB | Main BIOS (interleaved) | `1.7_lo.u60` (even) + `1.7_hi.u59` (odd) | `00474dc1` / `1434af10` |
+| `0x8000–0x87FF` | 2 KB | System `i8042` MCU | `253002-001.u17` | `69da82c9` |
+| `0x8800–0x8FFF` | 2 KB | Sound `i8042` MCU | `253006-001.u16` | `7bea5edd` |
+| `0x9000–0x97FF` | 2 KB | Keyboard `i8749` MCU | `kbd_v3.0.bin` | `1c6aa433` |
+
+Quick Python snippet to create `boot.rom`:
+```bash
+python3 -c '
+lo = open("1.7_lo.u60", "rb").read()
+hi = open("1.7_hi.u59", "rb").read()
+bios = bytes(b for pair in zip(lo, hi) for b in pair)
+out = bios + open("253002-001.u17", "rb").read() + open("253006-001.u16", "rb").read() + open("kbd_v3.0.bin", "rb").read()
+assert len(out) == 0x9800
+open("boot.rom", "wb").write(out)
+'
+```
+
+## MiSTer OSD Options
+
+- **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
+- **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
+- **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images, e.g. Mindset Hard Disk BIOS v1.02)
+- **Hardware** *(optional expansion modules default to Disabled; System NVRAM defaults to Battery / Auto-Boot)*:
+  - Stereo Sound Module (`Disabled` / `Enabled`)
+  - RS-232 Serial Module (`Disabled` / `Enabled`)
+  - SASI Hard Disk (`Disabled` / `Enabled`)
+  - Cart 1 NVRAM (`Disabled` / `Enabled`)
+  - Cart 2 NVRAM (`Disabled` / `Enabled`)
+  - System NVRAM (`Battery (Auto-Boot)` / `Power Fail`) — syncs live MiSTer `hps_io` RTC and skips the red `Power Fail` halt on cold boot
+- **Audio & Video**: Aspect ratio (`Original 4:3`, `Full Screen`, `Custom`), Integer Scaling (`video_freak`), Scanlines (`None`/`25%`/`50%`/`75%`), Stereo Mix (`None`/`25%`/`50%`/`100%`), Gamma Correction (`video_mixer`)
+
+## Hard Disk Images (`C:`)
+
+The Slot 2 SASI Hard Disk module auto-detects the Mindset Hard Disk BIOS v1.02 drive geometry from the raw `.hdv` / `.img` file size:
+
+| Drive Type | Geometry (C × H × S × 512 B) | Exact Size (Bytes) | Auto-Detect Range | Notes |
+| --- | --- | ---: | --- | --- |
+| **Type 0** (ST-412 10 MB) | `306 × 4 × 17 × 512` | `10,653,696` | `≤ 12 MB` | Classic 10 MB MFM drive |
+| **Type 2** (Microscience HH-725 20 MB) | `612 × 4 × 17 × 512` | `21,307,392` | `12 MB – 30 MB` | Recommended Mindset 20 MB drive |
+| **Type 3** (57 MB) | `841 × 8 × 17 × 512` | `58,560,512` | `> 30 MB` | Large SASI drive (DOS 2.x/3.x partition max is 16–32 MB) |
+
+### Creating a Blank 20 MB HH-725 Image
+
+```bash
+# Linux / macOS
+truncate -s 21307392 hh725_20mb.hdv
+# (or: dd if=/dev/zero of=hh725_20mb.hdv bs=512 count=41616)
+
+# Windows (PowerShell / cmd)
+fsutil file createnew hh725_20mb.hdv 21307392
+
+# Any OS with Python 3
+python3 -c 'open("hh725_20mb.hdv", "wb").truncate(612 * 4 * 17 * 512)'
+```
+
+### Initializing & Formatting `C:`
+
+1. Boot with the **Mindset Hard Disk BIOS v1.02** cartridge in Cart 1 (`--cart1-lo Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin --cart1-hi Mindset-HardDisk-Cart-HI-U1-27C64-0375.bin`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.imd`).
+2. Keep **`1. Cart 1`** first in Mindset System Configuration `Program Load Priority` (the default) so `Hard Disk BIOS Installed. Version 1.02` initializes `INT 13h` before booting MS-DOS.
+3. Allow ~24 s Mindset-time on cold spin-up (~6 s on warm `Ctrl+Alt+Del`) for the SASI target/LUN scan to print `Fixed disk 0 has 1 drives.`.
+4. Partition with `FDISK`, reboot, and format with **`HFORMAT C: /S`**.
+   > **Note (`Divide overflow` with `FORMAT.COM`):** Standard Mindset `FORMAT.COM` contains a 1984 signed 16-bit divide bug (`CWD; DIV 17`) that overflows past 16 MB (LBA 32,768). Always use Mindset's **`HFORMAT.COM`** for 20 MB HH-725 drives (or use a 10 MB Type 0 image if using `FORMAT.COM`).
+
+## Battery-Backed System NVRAM & RTC
+
+The System `i8042` MCU stores 32 bytes of battery-backed configuration & clock state in internal `RAM[0x20–0x3F]`:
+- **`0x3D` (cmd `0x9D`)**: System Configuration (`0x34` default: bit 5 = valid / no `Power Fail`, TV display, Beeper off, `1. Cart 1 / 2. Cart 2 / 3. Disk`)
+- **`0x3E` (cmd `0x9E`)**: Screen Position (`0x6D` default: centered)
+- **`0x22–0x28` (cmds `0x82–0x88`)**: Binary Seconds, Minutes, Hours, Day of Week (`1–7`), Day, Month, Year — automatically synced from MiSTer `hps_io` RTC or the simulator host clock.
+
+In `Vmindset_top`, pass `--nvram mindset.nvram` to load and persist this 32-byte file across sessions (also loadable via `ioctl_index = 6`).
+
+## See Also
+
+- [Hardware Architecture](ARCHITECTURE.md)
+- [Verilator Simulator, SDL2 GUI & Verification](SIMULATOR.md)

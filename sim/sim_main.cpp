@@ -449,6 +449,7 @@ int main(int argc, char **argv) {
     bool cart_nvram_en[2] = {false, false};
     std::string nvram_path;
     bool sys_nvram_en = true;
+    bool boot_to_setup = false;
     std::string screenshot_path;
     std::string wav_path;
     std::string trace_path;
@@ -519,6 +520,8 @@ int main(int argc, char **argv) {
             if (!take_val(kbd_rom_path)) return 1;
         } else if (arg == "--nvram") {
             if (!take_val(nvram_path)) return 1;
+        } else if (arg == "--setup" || arg == "--sys-config") {
+            boot_to_setup = true;
         } else if (arg == "--power-fail") {
             sys_nvram_en = false;
         } else if (arg == "--floppy-a") {
@@ -628,7 +631,7 @@ int main(int argc, char **argv) {
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
-                      << "                    [--nvram <sys.nvram>] [--power-fail]\n"
+                      << "                    [--nvram <sys.nvram>] [--setup | --sys-config] [--power-fail]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
                       << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
                       << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram]\n"
@@ -643,6 +646,7 @@ int main(int argc, char **argv) {
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
                       << "  Right Ctrl      Release captured mouse (or Ctrl+Shift+G)\n"
+                      << "  Ctrl+Shift+B    Open Mindset System Configuration (also F11, Alt+F11, Ctrl+Shift+F11, or --setup)\n"
                       << "  Ctrl+Shift+A    Send Mindset Alt-Reset (Alt+F12) to exit System Config & boot Disk\n"
                       << "  Ctrl+Shift+C    Toggle NTSC composite artifact/gamma filter (NTSC / RGB)\n"
                       << "  Ctrl+Shift+F    Toggle fullscreen\n"
@@ -808,10 +812,12 @@ int main(int argc, char **argv) {
         if (!sdl.init(FRAME_W, FRAME_H, gui_scale, enable_audio, audio_rate, grab_mouse)) {
             return 1;
         }
-        if (sys_nvram_en) {
-            std::printf("SDL2 GUI ready. Battery-backed NVRAM/RTC active (auto-boot; press F11 for System Config).\n");
-        } else {
+        if (!sys_nvram_en) {
             std::printf("SDL2 GUI ready (--power-fail). Press Alt+F12 or Ctrl+Shift+A to exit System Configuration and boot.\n");
+        } else if (boot_to_setup) {
+            std::printf("SDL2 GUI ready (--setup). Entering Mindset System Configuration (press Alt+F12 or Ctrl+Shift+A to exit and boot).\n");
+        } else {
+            std::printf("SDL2 GUI ready. Battery-backed NVRAM/RTC active (auto-boot; open System Config via F11, Alt+F11, or Ctrl+Shift+B).\n");
         }
     }
 #endif
@@ -972,13 +978,33 @@ int main(int argc, char **argv) {
     bool prev_de = false;
     bool prev_vs = false;
     int frames_done = 0;
+    uint16_t ps2_key_reg = 0;
 #ifdef USE_SDL2
     int snap_index = 1;
-    uint16_t ps2_key_reg = 0;
     uint32_t ps2_mouse_reg = 0;
     int input_cooldown = 0;
-    int alt_reset_hold = 0;
 #endif
+    auto emit_ps2_key = [&](uint16_t code9, bool pressed) {
+        ps2_key_reg = static_cast<uint16_t>(((ps2_key_reg ^ 0x0400U) & 0x0400U) |
+                                            ((pressed ? 1U : 0U) << 9) |
+                                            (code9 & 0x01FFU));
+        top.ps2_key = ps2_key_reg;
+#ifdef USE_SDL2
+        input_cooldown = 16;
+#endif
+    };
+    // Staged Alt+<key> macro (0x078 = Sys Config/F11, 0x007 = Reset/F12)
+    uint16_t alt_macro_key = 0;
+    int alt_macro_stage = 0; // 0=idle, 1=press key, 2=release key, 3=release LAlt
+    int alt_macro_timer = 0; // in 4096-clock ticks (~143 us/tick)
+    bool setup_triggered = false;
+    auto start_alt_macro = [&](uint16_t code9) {
+        if (alt_macro_stage != 0) return;
+        emit_ps2_key(0x011, true); // Press LAlt first so Mindset BIOS sets Alt modifier flag
+        alt_macro_key = code9;
+        alt_macro_stage = 1;
+        alt_macro_timer = 150;     // ~21.5 ms
+    };
 
     // In --gui mode with neither --cycles nor --frames, run indefinitely until window closes
     const bool unlimited = gui_mode && !cycles_explicit && (max_frames == 0);
@@ -990,6 +1016,28 @@ int main(int argc, char **argv) {
 
     uint64_t cycles = 0;
     for (; unlimited || cycles < max_cycles; ++cycles) {
+        if ((cycles & 0xFFFULL) == 0) {
+            if (boot_to_setup && sys_nvram_en && !setup_triggered && frames_done >= 410) {
+                setup_triggered = true;
+                start_alt_macro(0x078); // Alt + Sys Config (F11)
+            }
+            if (alt_macro_stage > 0) {
+                if (alt_macro_timer > 0) {
+                    alt_macro_timer--;
+                } else if (alt_macro_stage == 1) {
+                    emit_ps2_key(alt_macro_key, true);
+                    alt_macro_stage = 2;
+                    alt_macro_timer = 150; // ~21.5 ms
+                } else if (alt_macro_stage == 2) {
+                    emit_ps2_key(alt_macro_key, false);
+                    alt_macro_stage = 3;
+                    alt_macro_timer = 60;  // ~8.6 ms
+                } else {
+                    emit_ps2_key(0x011, false);
+                    alt_macro_stage = 0;
+                }
+            }
+        }
 #ifdef USE_SDL2
         if (gui_mode) {
             if ((cycles & 0xFFFULL) == 0) {
@@ -1008,18 +1056,13 @@ int main(int argc, char **argv) {
                     px = 0;
                     py = 0;
                 }
-                if (sdl.alt_reset_requested && alt_reset_hold == 0) {
+                if (sdl.alt_reset_requested) {
                     sdl.alt_reset_requested = false;
-                    // Press LAlt (0x011) + Reset/F12 (0x007), hold ~5 ms, then release
-                    sdl.inject_ps2_key(0x011, true);
-                    sdl.inject_ps2_key(0x007, true);
-                    alt_reset_hold = 40; // 40 * 4096 = ~164K clocks (~5.7 ms)
-                } else if (alt_reset_hold > 0) {
-                    alt_reset_hold--;
-                    if (alt_reset_hold == 0) {
-                        sdl.inject_ps2_key(0x007, false);
-                        sdl.inject_ps2_key(0x011, false);
-                    }
+                    start_alt_macro(0x007); // Alt + Reset (F12)
+                }
+                if (sdl.sys_config_requested) {
+                    sdl.sys_config_requested = false;
+                    start_alt_macro(0x078); // Alt + Sys Config (F11)
                 }
                 if (sdl.composite_toggle_requested) {
                     sdl.composite_toggle_requested = false;

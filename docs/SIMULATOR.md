@@ -1,0 +1,145 @@
+# Verilator Simulator, SDL2 GUI & Verification
+
+[← Back to README](../Readme.md)
+
+The Verilator C++ simulator (`Vmindset_top`) and automated verification suite support **Linux**, **macOS** (Apple Silicon & Intel via Homebrew), and **Windows** (native **MSYS2 UCRT64** or **WSL2**). `libpng` is auto-detected via `pkg-config` and falls back to a built-in zero-dependency PNG writer when unavailable (`USE_LIBPNG=0`).
+
+## Platform Support Matrix
+
+| Platform | Verilator Lint (`-Wall`) | Headless & SDL2 Simulator (`Vmindset_top`) | End-to-End Frame, Audio, NVRAM, SASI, RS-232 & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
+| --- | :---: | :---: | :---: | :---: |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (8 tests) | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
+
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 8 end-to-end 80186/VDP/GCP/Sound/NVRAM/SASI/RS-232/Cart/SDL2 `pytest` tests.*
+
+## Installation & Building
+
+### Linux (Ubuntu / Debian) & Windows WSL2
+
+```bash
+sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
+python3 -m venv .venv && source .venv/bin/activate
+pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
+
+# Run full verification suite (lint + all 42 tests)
+make -C sim test
+```
+
+### macOS (Apple Silicon & Intel via Homebrew)
+
+```bash
+./sim/setup_macos.sh
+source .venv/bin/activate
+make -C sim test
+```
+
+### Windows (Native MSYS2 UCRT64 via PowerShell)
+
+1. Install [MSYS2](https://www.msys2.org/) (e.g. `winget install --id MSYS2.MSYS2 -e`).
+2. Run the setup and verification scripts from PowerShell:
+
+```powershell
+.\sim\setup_windows.ps1
+.\sim\run_sim.ps1 test
+```
+
+## Interactive Real-Time SDL2 Simulator
+
+When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` provides a real-time SDL2 window (`752×480` RGB24 with optional live NTSC composite preview), 48 kHz stereo PCM audio output, and live keyboard, mouse, and gamepad/joystick input:
+
+```bash
+# Build simulator optimized for interactive speed (TRACE=0 disables VCD overhead)
+make -C sim clean && make -C sim sim TRACE=0
+
+# Launch real-time SDL2 window with Mindset ROMs and a boot floppy (.img, .dsk, or .imd)
+# (On Windows MSYS2, run ./sim/build/Vmindset_top.exe)
+./sim/build/Vmindset_top --gui --scale 2 \
+  --bios boot.rom \
+  --floppy-a dos.img \
+  --nvram mindset.nvram
+```
+
+## Accessing Mindset System Configuration
+
+By default, battery-backed System NVRAM and the host Real-Time Clock are active (`1. Cart 1 | 2. Cart 2 | 3. Disk`), so the Mindset skips the red `Power Fail` screen and boots automatically. You can open **Mindset System Configuration** anytime in any of the following ways:
+
+| Method | Works When | Notes |
+| --- | --- | --- |
+| **`F11`** (single key) | Anytime after POST in `--gui` | Automatically sends Mindset `Alt + Sys Config` (unshifted `Sys Config` is unused by Mindset BIOS) |
+| **`Alt+F11`** | Anytime after POST in `--gui` | Authentic Mindset hardware `Alt + Sys Config` key combination |
+| **`Ctrl+Shift+B`** or **`Ctrl+Shift+F11`** | Anytime after POST in `--gui` | OS-safe simulator hotkeys when macOS, Windows, or Linux intercepts `F11` / `Alt+F11` |
+| **`--setup`** (or **`--sys-config`**) | At launch (`--gui` or headless) | Boots straight into System Configuration while keeping your saved `--nvram` settings and live host clock intact (no `Power Fail`) |
+| **`--power-fail`** | At launch (`--gui` or headless) | Emulates dead NVRAM batteries, halting at the authentic red `Power Fail` System Configuration screen |
+
+To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**. Pass `--nvram mindset.nvram` to save Setup changes across runs.
+
+## CLI Options Reference
+
+### ROMs, NVRAM & Boot
+- `--bios <file>` / `--rom-lo <lo> --rom-hi <hi>`: Load 32 KB flat or 38 KB concatenated `boot.rom` (or MAME split even/odd BIOS EPROMs)
+- `--sys-rom <file>`, `--snd-rom <file>`, `--kbd-rom <file>`: Load separate 2 KB MCU ROMs when using a 32 KB BIOS
+- `--nvram <file>`: Load and persist the System `i8042` MCU's 32-byte battery-backed NVRAM (`RAM[0x20–0x3F]`) across sessions
+- `--setup` (or `--sys-config`): Automatically open Mindset System Configuration right after POST while preserving NVRAM & live RTC
+- `--power-fail`: Disable battery-backed NVRAM to show the authentic Mindset `Power Fail` System Configuration screen on cold boot
+
+### Drives & Expansion Modules
+- `--floppy-a <file>` / `--floppy-b <file>`: Mount raw `.IMG`/`.DSK` or ImageDisk `.IMD` floppy images
+- `--hd <file>` / `--hd-ro`: Mount a raw `.HDV`/`.IMG` SASI hard disk image as Drive `C:` (auto-enables Slot 2 SASI; auto-detects 10 MB ST-412 / 20 MB HH-725 / 57 MB; persists writes on exit unless `--hd-ro`)
+- `--cart1 <file>` / `--cart1-lo <lo> --cart1-hi <hi>` / `--cart1-nvram`: Load Left Cart 1 (`0x80000`, up to 64 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0x80000` pure or `0x90000` 4 KB hybrid)
+- `--cart2 <file>` / `--cart2-lo <lo> --cart2-hi <hi>` / `--cart2-nvram`: Load Right Cart 2 (`0xC0000`, up to 32 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0xC0000` pure or `0xD0000` 4 KB hybrid)
+- `--stereo` / `--rs232` / `--sasi` *(all disabled by default)*: Enable optional Slot 0 Stereo Sound, Slot 1 RS-232 Serial, or Slot 2 SASI Hard Disk modules (`--no-stereo`, `--no-rs232`, `--no-sasi` explicitly force them off; `--rs232-loopback`/`--rs232-tcp` auto-enable RS-232 and `--hd` auto-enables SASI)
+- `--rs232-loopback`: Auto-enable Slot 1 RS-232 and wire external loopback (`TXD→RXD`, `RTS→CTS`, `DTR→DSR`)
+- `--rs232-tcp <port>` / `--rs232-baud <rate>`: Auto-enable Slot 1 RS-232 and bridge UART to a local TCP server (`127.0.0.1:<port>`, 8N1, default `9600` baud)
+
+### Video, Audio, Capture & Diagnostics
+- `--gui` (or `--sdl`) / `--scale <N>` / `--mouse-grab`: Open real-time SDL2 window, set integer scale, or capture mouse at startup
+- `--composite` (or `--ntsc`) / `--ntsc-hue <deg>`: Enable optional NTSC composite color-artifact & CRT gamma preview filter (default hue `0°`)
+- `--no-audio` / `--audio-rate <Hz>` / `--wav <out.wav>`: Disable live audio, select sample rate (default `48000`), or record stereo 16-bit PCM WAV
+- `--cycles <N>` / `--frames <N>` / `--stop-on-hlt` / `--screenshot <out.png>` / `--trace <out.vcd>`: Headless simulation limits and output capture
+- `--log-io`, `--log-fdc`, `--log-pcb`, `--log-vdp`, `--log-gcp`, `--log-snd`, `--log-rs232`, `--log-sasi`: Print subsystem I/O and diagnostic traces to stdout
+
+## SDL2 Input & Simulator Hotkeys
+
+- **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
+- **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
+- **Gamepad / Joystick**: Hot-pluggable SDL2 GameController / USB Joystick mapped to Mindset Joystick (`D-Pad` / Left Stick + `A`/`X` = Button 1, `B`/`Y` = Button 2)
+- **Simulator Hotkeys**:
+  - `Ctrl+Shift+B` (or `Ctrl+Shift+F11` / `F11` / `Alt+F11`): Open Mindset System Configuration
+  - `Ctrl+Shift+A` (or `Alt+F12`): Send Mindset `Alt-Reset` (exit System Configuration / warm reboot)
+  - `Ctrl+Shift+C`: Toggle `NTSC` composite / `RGB` output
+  - `Ctrl+Shift+F`: Toggle fullscreen
+  - `Ctrl+Shift+G` (or `Right Ctrl`): Toggle mouse capture
+  - `Ctrl+Shift+M`: Toggle audio mute
+  - `Ctrl+Shift+R`: Hard reset Mindset
+  - `Ctrl+Shift+S`: Save PNG snapshot (`mindset_snap_NNNN.png`)
+  - `Ctrl+Shift+X`: Swap Floppy `A:` ↔ `B:` at runtime
+  - `Ctrl+Shift+Q`: Quit simulator
+
+## Individual Make Targets & Headless CLI
+
+```bash
+# Lint all RTL with Verilator (-Wall)
+make -C sim lint
+
+# Build Verilator C++ simulator
+make -C sim sim
+
+# Run full verification suite (lint + 34 cocotb unit/system tests + 8 pytest tests)
+make -C sim test
+```
+
+Headless capture example:
+```bash
+./sim/build/Vmindset_top \
+  --bios boot.rom \
+  --floppy-a dos.img \
+  --frames 60 --composite --screenshot frame.png --wav audio.wav
+```
+
+## See Also
+
+- [Hardware Architecture](ARCHITECTURE.md)
+- [ROMs, MiSTer OSD & Hard Disk Setup](ROM_AND_STORAGE.md)

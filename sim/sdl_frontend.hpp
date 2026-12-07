@@ -147,6 +147,7 @@ public:
     bool quit_requested = false;
     bool reset_requested = false;
     bool alt_reset_requested = false;
+    bool sys_config_requested = false;
     bool screenshot_requested = false;
     bool composite_toggle_requested = false;
     bool swap_floppies_requested = false;
@@ -357,6 +358,9 @@ public:
                         } else if (sc == SDL_SCANCODE_A) {
                             alt_reset_requested = true;
                             break;
+                        } else if (sc == SDL_SCANCODE_B || sc == SDL_SCANCODE_F11) {
+                            sys_config_requested = true;
+                            break;
                         } else if (sc == SDL_SCANCODE_C) {
                             composite_toggle_requested = true;
                             break;
@@ -368,6 +372,21 @@ public:
                             break;
                         } else if (sc == SDL_SCANCODE_Q) {
                             quit_requested = true;
+                            break;
+                        }
+                    }
+
+                    // Bare F11 (without Alt/Ctrl/Shift) triggers Mindset Alt+SysConfig
+                    // automatically since unshifted SysConfig (0x56) is unused by BIOS.
+                    // Holding Alt+F11 passes through natively to the Mindset matrix.
+                    if (sc == SDL_SCANCODE_F11) {
+                        if (pressed && !ev.key.repeat && ((mod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT)) == 0)) {
+                            sys_config_requested = true;
+                            sys_config_f11_suppressed_ = true;
+                            break;
+                        }
+                        if (!pressed && sys_config_f11_suppressed_) {
+                            sys_config_f11_suppressed_ = false;
                             break;
                         }
                     }
@@ -461,8 +480,7 @@ public:
         if (key_queue_.empty()) return false;
         KeyEvent ev = key_queue_.front();
         key_queue_.pop_front();
-        key_toggle_ ^= 1U;
-        ps2_key_reg = static_cast<uint16_t>((key_toggle_ << 10) |
+        ps2_key_reg = static_cast<uint16_t>(((ps2_key_reg ^ 0x0400U) & 0x0400U) |
                                             ((ev.pressed ? 1U : 0U) << 9) |
                                             (ev.code9 & 0x1FFU));
         return true;
@@ -590,7 +608,7 @@ private:
 
     std::deque<KeyEvent> key_queue_;
     std::deque<MousePacket> mouse_queue_;
-    uint32_t key_toggle_ = 0;
+    bool sys_config_f11_suppressed_ = false;
     uint32_t mouse_toggle_ = 0;
     int mouse_acc_dx_ = 0;
     int mouse_acc_dy_ = 0;
