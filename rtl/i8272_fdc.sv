@@ -71,6 +71,7 @@ module i8272_fdc #(
     logic [1:0] drv_heads      [0:1];
     logic [4:0] drv_spt        [0:1];
     logic [1:0] drv_trk0_spt10;
+    logic [1:0] drv_trk40_key;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -83,6 +84,7 @@ module i8272_fdc #(
             drv_spt[0]     <= 5'd9;
             drv_spt[1]     <= 5'd9;
             drv_trk0_spt10 <= 2'b00;
+            drv_trk40_key  <= 2'b00;
         end else begin
             for (int d = 0; d < 2; d++) begin
                 if (img_mounted[d]) begin
@@ -90,10 +92,12 @@ module i8272_fdc #(
                         mounted[d]        <= 1'b0;
                         wp[d]             <= 1'b0;
                         drv_trk0_spt10[d] <= 1'b0;
+                        drv_trk40_key[d]  <= 1'b0;
                     end else begin
                         mounted[d]        <= 1'b1;
                         wp[d]             <= img_readonly;
                         drv_trk0_spt10[d] <= 1'b0;
+                        drv_trk40_key[d]  <= 1'b0;
                         case (img_size[31:0])
                             32'd163840: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd8;  end // 160 KB (40x1x8)
                             32'd184320: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9;  end // 180 KB (40x1x9)
@@ -107,6 +111,7 @@ module i8272_fdc #(
                             32'd204800: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd10; end // 200 KB (40x1x10)
                             32'd327680: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd8;  end // 320 KB (40x2x8)
                             32'd368640: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 360 KB (40x2x9)
+                            32'd369664: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9; drv_trk40_key[d] <= 1'b1; end // 360 KB + Track 40 key (R=0x90, GW-BASIC)
                             32'd737280: begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 720 KB (80x2x9)
                             32'd1228800:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd15; end // 1.2 MB (80x2x15)
                             32'd1474560:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd18; end // 1.44 MB (80x2x18)
@@ -293,6 +298,8 @@ module i8272_fdc #(
     //   in the 10th Track-0 slot (LBA 9).
     // - Mindset Odesta Chess 7.0 (160 KB, 40x1x8) formats Track 0 with high-bit
     //   copy-protection sector IDs 0x82..0x83 (slots 2..3 -> LBAs 1..2).
+    // - Mindset GW-BASIC master diskette (369,664 B, drv_trk40_key=1) formats an
+    //   extra Track 40 (C=0x28, H=0..1) containing only sector ID R=0x90 (LBAs 720..721).
     function automatic logic is_sec_valid(
         input logic [7:0] c,
         input logic [7:0] h,
@@ -300,12 +307,15 @@ module i8272_fdc #(
         input logic [7:0] c_cnt,
         input logic [1:0] h_cnt,
         input logic [4:0] s_cnt,
-        input logic       t0_s10
+        input logic       t0_s10,
+        input logic       t40_key
     );
         logic       t0_c0h0;
         logic       t0_highbit;
         logic [7:0] max_r;
         logic [7:0] r_eff;
+        if (t40_key && (c == 8'd40) && (h < {6'd0, h_cnt}) && (r == 8'h90))
+            return 1'b1;
         t0_c0h0    = t0_s10 && (c == 8'd0) && (h == 8'd0);
         t0_highbit = (c == 8'd0) && (h == 8'd0) && (h_cnt == 2'd1) && (s_cnt == 5'd8) && r[7];
         max_r      = t0_c0h0 ? 8'd10 : {3'd0, s_cnt};
@@ -320,6 +330,7 @@ module i8272_fdc #(
     // Compute LBA = ((C * heads + H) * spt) + sec_ofs [+ 1 for tracks > 0 when T0 has 10 sectors]
     // On Mindset Vyper (t0_s10=1), Track 0 sectors are numbered 1..9, 12 (0x0C) so R=12 maps to LBA 9.
     // On Mindset Odesta Chess 7.0 (160 KB 40x1x8), Track 0 high-bit IDs (0x82..0x83) map to LBAs 1..2.
+    // On Mindset GW-BASIC (t40_key=1), Track 40 (C=0x28, H=0..1, R=0x90) maps to LBAs 720..721.
     logic [31:0] calc_lba;
     always_comb begin
         logic [15:0] track_idx;
@@ -328,11 +339,13 @@ module i8272_fdc #(
         logic [1:0]  h_cnt;
         logic [4:0]  s_cnt;
         logic        t0_s10;
+        logic        t40_key;
         logic        t0_highbit;
         logic [7:0]  r_eff;
         h_cnt      = cur_us[0] ? drv_heads[1]      : drv_heads[0];
         s_cnt      = cur_us[0] ? drv_spt[1]        : drv_spt[0];
         t0_s10     = cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
+        t40_key    = cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0];
         track_idx  = ({8'd0, cur_c} * {14'd0, h_cnt}) + {8'd0, cur_h};
         t0_highbit = (track_idx == 16'd0) && (h_cnt == 2'd1) && (s_cnt == 5'd8) && cur_r[7];
         r_eff      = t0_highbit ? {1'b0, cur_r[6:0]} : cur_r;
@@ -340,7 +353,10 @@ module i8272_fdc #(
         sec_linear = (track_idx * {11'd0, s_cnt}) + {8'd0, sec_ofs};
         if (t0_s10 && (track_idx != 16'd0))
             sec_linear = sec_linear + 16'd1;
-        calc_lba   = {16'd0, sec_linear};
+        if (t40_key && (cur_c == 8'd40) && (cur_r == 8'h90))
+            calc_lba = 32'd720 + {24'd0, cur_h};
+        else
+            calc_lba = {16'd0, sec_linear};
     end
 
     // Sector buffer write mux: SD read download vs Host DMA/PIO write vs Pad/Format fill
@@ -562,16 +578,18 @@ module i8272_fdc #(
                     logic [1:0] h_cnt;
                     logic [4:0] s_cnt;
                     logic       t0_s10;
+                    logic       t40_key;
                     logic       drv_wp;
 
-                    us     = cmd_args[0][1:0];
-                    hd     = cmd_args[0][2];
-                    drv_ok = !us[1] && mounted[us[0]];
-                    c_cnt  = us[0] ? drv_cyls[1]       : drv_cyls[0];
-                    h_cnt  = us[0] ? drv_heads[1]      : drv_heads[0];
-                    t0_s10 = us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
-                    s_cnt  = us[0] ? drv_spt[1]        : drv_spt[0];
-                    drv_wp = !us[1] && wp[us[0]];
+                    us      = cmd_args[0][1:0];
+                    hd      = cmd_args[0][2];
+                    drv_ok  = !us[1] && mounted[us[0]];
+                    c_cnt   = us[0] ? drv_cyls[1]       : drv_cyls[0];
+                    h_cnt   = us[0] ? drv_heads[1]      : drv_heads[0];
+                    t0_s10  = us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
+                    t40_key = us[0] ? drv_trk40_key[1]  : drv_trk40_key[0];
+                    s_cnt   = us[0] ? drv_spt[1]        : drv_spt[0];
+                    drv_wp  = !us[1] && wp[us[0]];
 
                     case (cmd_op5)
                         // SPECIFY (0x03)
@@ -645,7 +663,9 @@ module i8272_fdc #(
 
                         // READ ID (0x0A)
                         5'h0A: begin
-                            if (!drv_ok || (pcn[us] >= c_cnt) || ({1'b0, hd} >= h_cnt)) begin
+                            logic on_t40_key;
+                            on_t40_key = t40_key && (pcn[us] == 8'd40);
+                            if (!drv_ok || (!on_t40_key && (pcn[us] >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h05; // ND | MA
                                 res_bytes[2] <= 8'h00;
@@ -656,7 +676,7 @@ module i8272_fdc #(
                             end
                             res_bytes[3] <= pcn[us];
                             res_bytes[4] <= {7'd0, hd};
-                            res_bytes[5] <= 8'd1;
+                            res_bytes[5] <= on_t40_key ? 8'h90 : 8'd1;
                             res_bytes[6] <= 8'd2;
                             res_idx      <= 3'd0;
                             res_total    <= 3'd7;
@@ -695,7 +715,7 @@ module i8272_fdc #(
                                 state        <= ST_ID_WAIT;
                             end else if ((cmd_args[1] != pcn[us]) ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
-                                                       c_cnt, h_cnt, s_cnt, t0_s10)) begin
+                                                       c_cnt, h_cnt, s_cnt, t0_s10, t40_key)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h04; // ND
                                 res_bytes[2] <= (cmd_args[1] != pcn[us]) ? 8'h10 : 8'h00; // WC
@@ -757,7 +777,7 @@ module i8272_fdc #(
                                 state        <= ST_ID_WAIT;
                             end else if ((cmd_args[1] != pcn[us]) ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
-                                                       c_cnt, h_cnt, s_cnt, t0_s10)) begin
+                                                       c_cnt, h_cnt, s_cnt, t0_s10, t40_key)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h04; // ND
                                 res_bytes[2] <= (cmd_args[1] != pcn[us]) ? 8'h10 : 8'h00;
@@ -918,7 +938,8 @@ module i8272_fdc #(
                                 cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
                                 cur_us[0] ? drv_heads[1]      : drv_heads[0],
                                 cur_us[0] ? drv_spt[1]        : drv_spt[0],
-                                cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0]
+                                cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0],
+                                cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0]
                             );
 
                             if (hit_tc || hit_eot_no_tc) begin
@@ -1094,7 +1115,8 @@ module i8272_fdc #(
                                 cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
                                 cur_us[0] ? drv_heads[1]      : drv_heads[0],
                                 cur_us[0] ? drv_spt[1]        : drv_spt[0],
-                                cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0]
+                                cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0],
+                                cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0]
                             );
 
                             if (tc_latched || hit_eot_no_tc) begin

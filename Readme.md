@@ -16,7 +16,7 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
 
 ## Project Status
 
-**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, keyboard, mouse, and joystick), with **34 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
+**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, keyboard, mouse, and joystick), with **35 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
 
 | Area | Status | Notes |
 | --- | :---: | --- |
@@ -24,12 +24,12 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
 | **VDP & GCP Graphics Blitter** | Verified (Sim) | All native 200/400-line & IBM-interleaved modes, 16×9-bit palette, bit-shifted ROP blitter (incl. unaligned preload blits), optional NTSC composite artifact/gamma preview in simulator |
 | **Sound (`i8042` + Stereo Module)** | Verified (Sim) | Exact `12.000 MHz` Sound MCU clock, 4-voice TDM synthesis, multiplier-free 4-pole analog reconstruction LPF (`375 kHz`), pitch & tempo verified against real Mindset hardware recordings |
 | **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`) & Keyboard `i8749` (`6.000 MHz`); full 11×9 PS/2 keyboard matrix, PS/2 mouse, and joystick |
-| **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` (incl. Vyper Track 0 Sector 12 & Odesta Chess 7.0 Track 0 `0x82`/`0x83` copy-protection) + direct `.IMD` decoding in simulator |
+| **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` (incl. Vyper Track 0 Sector 12, Odesta Chess 7.0 Track 0 `0x82`/`0x83`, and GW-BASIC Track 40 `0x90` copy-protection) + direct `.IMD` decoding in simulator |
 | **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC hardware trap (`0x0000–0x7FFF`) and optional Slot 1 INS8250 RS-232 serial module |
-| **Software Tested (Sim)** | Working | Mindset v1.7 BIOS POST & System Configuration utility, **MS-DOS**, **Vyper** (1984 Synapse Software — boot, 3D/cockpit graphics, and 4-voice soundtrack), and **Odesta Chess 7.0** (copy-protected `.IMD`/`.IMG` loader) |
-| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **29 `cocotb`** unit/system tests + **5 `pytest`** end-to-end frame/audio/SDL2 tests on Linux, macOS & Windows |
+| **Software Tested (Sim)** | Working | Mindset v1.7 BIOS POST & System Configuration utility, **MS-DOS**, **Mindset GW-BASIC** (Track 40 `R=0x90` master disk check), **Vyper** (1984 Synapse Software — boot, 3D/cockpit graphics, and 4-voice soundtrack), and **Odesta Chess 7.0** (copy-protected `.IMD`/`.IMG` loader) |
+| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **30 `cocotb`** unit/system tests + **5 `pytest`** end-to-end frame/audio/SDL2 tests on Linux, macOS & Windows |
 | **DE10-Nano MiSTer Build** | Pending | Quartus Prime 17.0.2 `.rbf` compilation, timing closure, and physical MiSTer FPGA hardware testing |
-| **Planned Enhancements** | Planned | ROM cartridge slots (`Cart 1` / `Cart 2`) & NVRAM cartridge persistence; broader software testing (Lumena, 4-Point Graphics, GW-BASIC, Stereo Sound & RS-232 titles) |
+| **Planned Enhancements** | Planned | ROM cartridge slots (`Cart 1` / `Cart 2`) & NVRAM cartridge persistence; broader software testing (Lumena, 4-Point Graphics, Stereo Sound & RS-232 titles) |
 
 ## Hardware Architecture
 
@@ -43,7 +43,7 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
   - **On-board Sound MCU** (`i8042`, `0x82A0–0x82A3`, **`12.000 MHz`**) + **Optional Stereo Sound Module** (`rtl/mindset_sound.sv`, Slot 0 `0x8080–0x80BF`, ID `0x13`): Dual signed 16-bit multiplying DACs with a multiplier-free 4-pole cascaded RC analog reconstruction low-pass filter (`375 kHz` sample rate, ~`-57 dB` attenuation at the ~9.6 kHz 4-voice TDM carrier)
   - **Keyboard / Mouse / Joystick MCU** (`i8749`, `rtl/mindset_kbd.sv`, `6.000 MHz`): Full 11×9 PS/2 keyboard matrix, nibble-latched PS/2 mouse deltas/buttons, and MiSTer joystick mapping
 - **Storage & Expansion**:
-  - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VDNUM=2`, `BLKSZ=2`), auto-detecting single-sided (160/180 KB, Vyper Track 0 10-sector / Sector 12, and Odesta Chess 7.0 Track 0 high-bit `0x82`/`0x83` sector IDs) and double-sided (320/360/720 KB, 1.2/1.44 MB) raw `.IMG`/`.DSK` images (plus direct ImageDisk `.IMD` decoding in the Verilator simulator)
+  - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VDNUM=2`, `BLKSZ=2`), auto-detecting single-sided (160/180 KB, Vyper Track 0 10-sector / Sector 12, and Odesta Chess 7.0 Track 0 high-bit `0x82`/`0x83` sector IDs) and double-sided (320/360/720 KB, GW-BASIC `369,664`-byte 360 KB + Track 40 `R=0x90`, 1.2/1.44 MB) raw `.IMG`/`.DSK` images (plus direct ImageDisk `.IMD` decoding in the Verilator simulator)
   - **IBM PC Hardware I/O Trap** (`rtl/mindset_iotrap.sv`, `0x0000–0x7FFF`, `0x8040` DMA1 FIFO, `0x8048` IRQ clear)
   - **Optional RS-232 Serial Module** (`rtl/mindset_rs232.sv`, Slot 1 `0x80C0–0x80FF`, ID `0x73`/`0xF3`): INS8250-compatible UART wired to MiSTer `UART_*`
 - **Clocks** (`rtl/mindset_clocks.sv`): Single `28.636363 MHz` (`315/11 MHz` exact integer-N PLL) master clock with exact clock enables (`14.318 MHz`, `12.000 MHz`, `8.000 MHz`, `7.159 MHz`, `6.000 MHz`)
@@ -101,7 +101,7 @@ sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 34 unit/system/frame/audio/SDL2 tests)
+# Run full verification suite (lint + all 35 unit/system/frame/audio/SDL2 tests)
 make -C sim test
 ```
 
@@ -164,7 +164,7 @@ make -C sim lint
 # Build Verilator C++ simulator (supports ROMs, floppies, SDL2 GUI, NTSC preview, PNG/WAV capture, VCD traces)
 make -C sim sim
 
-# Run full verification suite (lint + 29 cocotb unit/system tests + 5 pytest frame/audio/SDL2 tests)
+# Run full verification suite (lint + 30 cocotb unit/system tests + 5 pytest frame/audio/SDL2 tests)
 make -C sim test
 ```
 

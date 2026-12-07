@@ -77,6 +77,7 @@ const char *describe_floppy_geom(size_t sz) {
         case 204800:  return "40x1x10 (200 KB SS)";
         case 327680:  return "40x2x8 (320 KB DS)";
         case 368640:  return "40x2x9 (360 KB DS)";
+        case 369664:  return "40x2x9 + Track 40 key R=0x90 (360 KB DS protected)";
         case 737280:  return "80x2x9 (720 KB DS)";
         case 1228800: return "80x2x15 (1.2 MB DS)";
         case 1474560: return "80x2x18 (1.44 MB DS)";
@@ -100,6 +101,7 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     std::vector<SectorRec> sectors;
     int max_data_cyl = 0, max_head = 0;
     int trk0_spt = 0, other_spt = 0;
+    bool has_trk40_key = false;
 
     while (pos + 5 <= imd.size()) {
         uint8_t cyl       = imd[pos + 1];
@@ -127,6 +129,10 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         } else if (nsec >= 8) {
             if (nsec > other_spt) other_spt = nsec;
         }
+        // Mindset GW-BASIC master diskette copy-protection track: C=40, H=0..1, 1 sector R=0x90 (512 B)
+        if (cyl == 40 && head < 2 && nsec == 1 && smap[0] == 0x90 && sec_bytes == 512ULL) {
+            has_trk40_key = true;
+        }
 
         for (uint8_t i = 0; i < nsec && pos < imd.size(); ++i) {
             uint8_t stype = imd[pos++];
@@ -149,18 +155,28 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         }
     }
 
-    // 40-track 5.25" dumps often include over-dumped sentinel tracks at cyl 40..42
-    // (e.g. GWB1.IMD has 1-sector sentinel track at C=40); only treat >=44 data cyls as 80-track.
+    // 40-track 5.25" dumps often include over-dumped or copy-protection tracks at cyl 40..42
+    // (e.g. GWB1.IMD has Track 40 R=0x90 key sectors); only treat >=44 data cyls as 80-track.
     int cyls  = (max_data_cyl >= 44) ? 80 : 40;
     int heads = (max_head > 0) ? 2 : 1;
     bool vyper_t0_10 = (heads == 1 && trk0_spt == 10 && other_spt == 9);
     int spt = vyper_t0_10 ? 9 : ((other_spt > 0) ? other_spt : ((trk0_spt > 0) ? trk0_spt : 9));
+    bool trk40_key_360k = (cyls == 40 && heads == 2 && spt == 9 && has_trk40_key);
 
     size_t total_secs = static_cast<size_t>(cyls) * static_cast<size_t>(heads) * static_cast<size_t>(spt)
-                        + (vyper_t0_10 ? 1ULL : 0ULL);
+                        + (vyper_t0_10 ? 1ULL : 0ULL)
+                        + (trk40_key_360k ? 2ULL : 0ULL);
     raw.assign(total_secs * 512ULL, 0xF6);
 
     for (const auto &s : sectors) {
+        if (trk40_key_360k && s.cyl == 40 && s.head < 2 && s.sec == 0x90) {
+            size_t dst = (720ULL + static_cast<size_t>(s.head)) * 512ULL;
+            if (dst < raw.size()) {
+                size_t n = std::min<size_t>(512ULL, std::min(s.data.size(), raw.size() - dst));
+                std::copy_n(s.data.begin(), n, raw.begin() + static_cast<ptrdiff_t>(dst));
+            }
+            continue;
+        }
         if (s.sec == 0 || s.cyl >= cyls || s.head >= heads) continue;
         size_t track_idx = static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head);
         uint8_t sec_id = s.sec;

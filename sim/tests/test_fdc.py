@@ -527,5 +527,115 @@ async def test_fdc_chess70_highbit_track0_sectors(dut):
     await send_cmd(dut, [0x66, 0x00, 1, 0, 0x82, 2, 8, 0x2A, 0xFF])
     await wait_fdc_int(dut)
     res = await read_result(dut, 7)
-    assert res[0] == 0x40 and res[1] == 0x04, f"Expected ND for C=1 R=0x82, got {res}"
+    assert res == [0x40, 0x04, 0x00, 1, 0, 0x82, 2], f"Expected ND for C=1 R=0x82, got {res}"
     await clear_irq(dut)
+
+
+@cocotb.test()
+async def test_fdc_gwbasic_track40_protection(dut):
+    """Mindset GW-BASIC master diskette (369,664 B = 40x2x9 + Track 40 R=0x90 on H=0..1)."""
+    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    await reset_fdc(dut)
+
+    # Drive A: standard 360 KB (368,640 B) DOS disk; Drive B: 369,664 B protected GW-BASIC disk
+    disk_a = bytearray(368640)
+    disk_b = bytearray(369664)
+    # Tag LBA 719 (C=39, H=1, R=9), LBA 720 (C=40, H=0, R=0x90), LBA 721 (C=40, H=1, R=0x90)
+    for i in range(512):
+        disk_b[719 * 512 + i] = 0x39
+        disk_b[720 * 512 + i] = 0xE5 if (i & 1) == 0 else 0xA0
+        disk_b[721 * 512 + i] = 0xE5 if (i & 1) == 0 else 0xB1
+    disks = [disk_a, disk_b]
+
+    await mount_disk(dut, 0, len(disk_a))
+    await mount_disk(dut, 1, len(disk_b))
+    await send_cmd(dut, [0x03, 0xDF, 0x02])  # SPECIFY DMA mode
+
+    async def dma_read_one():
+        out = bytearray()
+        for _ in range(4000):
+            await service_sd_once(dut, disks)
+            if int(dut.fdc_drq.value):
+                val = int(dut.dma_rdata.value)
+                dut.dma_rd.value = 1
+                await RisingEdge(dut.clk)
+                dut.dma_rd.value = 0
+                await RisingEdge(dut.clk)
+                out.append(val)
+                if len(out) == 512:
+                    break
+            else:
+                await RisingEdge(dut.clk)
+        return out
+
+    # 1) Drive A (standard 360 KB) must REJECT C=40 R=0x90 with ND
+    await send_cmd(dut, [0x0F, 0x00, 0x28])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    assert await read_result(dut, 2) == [0x20, 0x28]
+    await clear_irq(dut)
+
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x00, 0x28, 0x00, 0x90, 0x02, 0x09, 0x2A, 0xFF])
+    await wait_fdc_int(dut)
+    res = await read_result(dut, 7)
+    assert res[0] == 0x40 and res[1] == 0x04, f"Standard 360 KB must reject C=40 R=0x90, got {res}"
+    await clear_irq(dut)
+
+    # 2) Drive B (369,664 B GW-BASIC master): SEEK to Cylinder 40 (0x28)
+    await send_cmd(dut, [0x0F, 0x01, 0x28])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    assert await read_result(dut, 2) == [0x21, 0x28]
+    await clear_irq(dut)
+
+    # READ ID on Track 40 Head 0 must report R=0x90
+    await send_cmd(dut, [0x4A, 0x01])
+    await wait_fdc_int(dut)
+    res = await read_result(dut, 7)
+    assert res == [0x01, 0x00, 0x00, 0x28, 0x00, 0x90, 0x02], f"Expected READ ID R=0x90, got {res}"
+    await clear_irq(dut)
+
+    # Exact GW-BASIC check: READ DATA C=0x28, H=0, R=0x90, N=2, EOT=9 -> LBA 720
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x01, 0x28, 0x00, 0x90, 0x02, 0x09, 0x2A, 0xFF])
+    s_h0 = await dma_read_one()
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x01, 0x00, 0x00, 0x28, 0x00, 0x91, 0x02], f"Unexpected T40 H0 result: {res}"
+    assert len(s_h0) == 512 and s_h0[0] == 0xE5 and s_h0[1] == 0xA0, "T40 H0 R=0x90 must map to LBA 720"
+    await clear_irq(dut)
+
+    # Track 40 Head 1 R=0x90 -> LBA 721
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x05, 0x28, 0x01, 0x90, 0x02, 0x09, 0x2A, 0xFF])
+    s_h1 = await dma_read_one()
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x05, 0x00, 0x00, 0x28, 0x01, 0x91, 0x02], f"Unexpected T40 H1 result: {res}"
+    assert len(s_h1) == 512 and s_h1[0] == 0xE5 and s_h1[1] == 0xB1, "T40 H1 R=0x90 must map to LBA 721"
+    await clear_irq(dut)
+
+    # Normal sector ID (R=1) on Track 40 must still fail with ND
+    await send_cmd(dut, [0x66, 0x01, 0x28, 0x00, 0x01, 0x02, 0x09, 0x2A, 0xFF])
+    await wait_fdc_int(dut)
+    res = await read_result(dut, 7)
+    assert res[0] == 0x41 and res[1] == 0x04, f"Expected ND for C=40 R=1, got {res}"
+    await clear_irq(dut)
+
+    # Standard last data sector C=39, H=1, R=9 still maps cleanly to LBA 719
+    await send_cmd(dut, [0x0F, 0x01, 39])
+    await wait_fdc_int(dut)
+    await send_cmd(dut, [0x08])
+    assert await read_result(dut, 2) == [0x21, 39]
+    await clear_irq(dut)
+
+    await write_dma_cnt(dut, 511)
+    await send_cmd(dut, [0x66, 0x05, 39, 1, 9, 2, 9, 0x2A, 0xFF])
+    s_39 = await dma_read_one()
+    await wait_fdc_int(dut, max_clks=100)
+    res = await read_result(dut, 7)
+    assert res == [0x05, 0x00, 0x00, 40, 1, 1, 2], f"Unexpected C=39 H=1 R=9 result: {res}"
+    assert len(s_39) == 512 and s_39[0] == 0x39 and s_39[511] == 0x39, "C=39 H=1 R=9 must map to LBA 719"
+    await clear_irq(dut)
+
