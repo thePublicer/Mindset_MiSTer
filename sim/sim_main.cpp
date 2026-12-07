@@ -535,6 +535,7 @@ int main(int argc, char **argv) {
                       << "  Ctrl+Shift+M    Toggle audio mute\n"
                       << "  Ctrl+Shift+R    Hard reset Mindset\n"
                       << "  Ctrl+Shift+S    Save PNG screenshot (mindset_snap_NNNN.png)\n"
+                      << "  Ctrl+Shift+X    Swap Floppy A <-> Floppy B at runtime\n"
                       << "  Ctrl+Shift+Q    Quit simulator\n"
 #else
                       << "\nNote: Built without SDL2 (USE_SDL2=0). Rebuild with SDL2 installed for --gui.\n"
@@ -683,14 +684,12 @@ int main(int argc, char **argv) {
 
     auto mount_floppies = [&]() {
         for (int d = 0; d < 2; ++d) {
-            if (!floppy_data[d].empty()) {
-                top.img_size = static_cast<uint64_t>(floppy_data[d].size());
-                top.img_readonly = 0;
-                top.img_mounted = (1U << d);
-                tick();
-                top.img_mounted = 0;
-                tick();
-            }
+            top.img_size = static_cast<uint64_t>(floppy_data[d].size());
+            top.img_readonly = 0;
+            top.img_mounted = (1U << d);
+            tick();
+            top.img_mounted = 0;
+            tick();
         }
     };
 
@@ -794,6 +793,15 @@ int main(int argc, char **argv) {
                     composite_mode = !composite_mode;
                     std::printf("Video mode: %s\n", composite_mode ? "NTSC Composite" : "RGB");
                     sdl.present_frame(prepare_display_fb(have_frame ? completed_fb : fb), false);
+                }
+                if (sdl.swap_floppies_requested && sd_active_drv < 0) {
+                    sdl.swap_floppies_requested = false;
+                    std::swap(floppy_data[0], floppy_data[1]);
+                    std::swap(floppy_path[0], floppy_path[1]);
+                    mount_floppies();
+                    std::printf("Swapped Floppy A <-> B:\n  Floppy A: %s (%zu bytes)\n  Floppy B: %s (%zu bytes)\n",
+                                floppy_path[0].empty() ? "<empty>" : floppy_path[0].c_str(), floppy_data[0].size(),
+                                floppy_path[1].empty() ? "<empty>" : floppy_path[1].c_str(), floppy_data[1].size());
                 }
                 if (sdl.screenshot_requested) {
                     sdl.screenshot_requested = false;

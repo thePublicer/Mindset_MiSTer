@@ -153,7 +153,7 @@ make -C sim clean && make -C sim sim TRACE=0
 - **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
 - **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
 - **Gamepad / Joystick**: Hot-pluggable SDL2 GameController / USB Joystick mapped to Mindset Joystick (`D-Pad` / Left Stick + `A`/`X` = Button 1, `B`/`Y` = Button 2)
-- **Simulator Hotkeys**: `Ctrl+Shift+A` (send `Alt-Reset` / `Alt+F12`), `Ctrl+Shift+C` (toggle `NTSC` composite / `RGB` output), `Ctrl+Shift+F` (fullscreen), `Ctrl+Shift+M` (mute audio), `Ctrl+Shift+R` (hard reset), `Ctrl+Shift+S` (save PNG snapshot), `Ctrl+Shift+Q` (quit)
+- **Simulator Hotkeys**: `Ctrl+Shift+A` (send `Alt-Reset` / `Alt+F12`), `Ctrl+Shift+C` (toggle `NTSC` composite / `RGB` output), `Ctrl+Shift+F` (fullscreen), `Ctrl+Shift+M` (mute audio), `Ctrl+Shift+R` (hard reset), `Ctrl+Shift+S` (save PNG snapshot), `Ctrl+Shift+X` (swap Floppy A ↔ B), `Ctrl+Shift+Q` (quit)
 
 ### Individual Targets & Headless CLI
 

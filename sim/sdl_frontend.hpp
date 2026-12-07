@@ -149,6 +149,7 @@ public:
     bool alt_reset_requested = false;
     bool screenshot_requested = false;
     bool composite_toggle_requested = false;
+    bool swap_floppies_requested = false;
     bool audio_muted = false;
 
     void inject_ps2_key(uint16_t code9, bool pressed) {
@@ -361,6 +362,9 @@ public:
                             break;
                         } else if (sc == SDL_SCANCODE_S) {
                             screenshot_requested = true;
+                            break;
+                        } else if (sc == SDL_SCANCODE_X) {
+                            swap_floppies_requested = true;
                             break;
                         } else if (sc == SDL_SCANCODE_Q) {
                             quit_requested = true;
