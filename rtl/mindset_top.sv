@@ -33,7 +33,9 @@ module mindset_top #(
     //     0x8000-0x87FF:  2 KB System i8042 ROM (253002-001.u17)
     //     0x8800-0x8FFF:  2 KB Sound i8042 ROM  (253006-001.u16)
     //     0x9000-0x97FF:  2 KB Keyboard i8749 ROM (kbd_v3.0.bin)
-    //   and separate ioctl indices: 0=BIOS, 1=Sys, 2=Sound, 3=Kbd
+    //   and separate ioctl indices: 0=BIOS, 1=Sys, 2=Sound, 3=Kbd,
+    //   4=Cart 1 (0x80000, up to 64 KB + optional 4 KB NVRAM at +0x10000),
+    //   5=Cart 2 (0xC0000, up to 32 KB + optional 4 KB NVRAM at +0x10000)
     input  logic        ioctl_download,
     input  logic [7:0]  ioctl_index,
     input  logic [24:0] ioctl_addr,
@@ -46,6 +48,7 @@ module mindset_top #(
     input  logic [15:0] joystick_0,
     input  logic        stereo_en,
     input  logic        rs232_en,
+    input  logic [1:0]  cart_nvram_en,
 
     // Optional Slot 1 RS-232 Serial pins (MiSTer UART_*)
     input  logic        uart_rxd,
@@ -139,7 +142,7 @@ module mindset_top #(
         if (reset)
             cpu_reset <= 1'b1;
         else
-            cpu_reset <= ioctl_download && (ioctl_index <= 8'd3);
+            cpu_reset <= ioctl_download && (ioctl_index[5:0] <= 6'd5);
     end
 
     // -------------------------------------------------------------------------
@@ -274,6 +277,7 @@ module mindset_top #(
     logic        fdc_drq;
     logic        trap_int;
     logic        trap_drq;
+    logic        rs232_uart_irq;
 
     logic [3:0]  pcb_ext_int;
     logic [1:0]  pcb_ext_drq;
@@ -281,7 +285,7 @@ module mindset_top #(
         ext_int[3] | syscpu_int3,
         ext_int[2] | vdp_irq_scanline,
         ext_int[1] | vdp_irq_vblank,
-        ext_int[0] | fdc_int | trap_int
+        ext_int[0] | fdc_int | trap_int | rs232_uart_irq
     };
     assign pcb_ext_drq = {
         ext_drq[1] | fdc_drq | trap_drq,
@@ -462,16 +466,30 @@ module mindset_top #(
     // -------------------------------------------------------------------------
     // Mindset Memory Map (16-bit word-addressed BRAMs)
     //   0x00000 - 0x3FFFF : 256 KB System RAM (131072 x 16-bit)
+    //   0x80000 - 0x8FFFF :  64 KB Front Cart 1 ROM / NVRAM (Left slot)
+    //   0x90000 - 0x9FFFF :   4 KB Front Cart 1 Hybrid NVRAM (mirrored in 64 KB)
     //   0xB8000 - 0xBFFFF :  32 KB Video RAM  ( 16384 x 16-bit, dual-port)
+    //   0xC0000 - 0xCFFFF :  32 KB Front Cart 2 ROM / NVRAM (Right slot, mirrored)
+    //   0xD0000 - 0xDFFFF :   4 KB Front Cart 2 Hybrid NVRAM (mirrored in 64 KB)
     //   0xF8000 - 0xFFFFF :  32 KB BIOS ROM   ( 16384 x 16-bit)
     // -------------------------------------------------------------------------
     logic sel_ram;
     logic sel_vram;
     logic sel_rom;
+    logic sel_cart1;
+    logic sel_cart1_nv;
+    logic sel_cart2;
+    logic sel_cart2_nv;
+    logic cart1_loaded = 1'b0;
+    logic cart2_loaded = 1'b0;
 
-    assign sel_ram  = (mem_addr[19:18] == 2'b00);       // 0x00000 - 0x3FFFF
-    assign sel_vram = (mem_addr[19:15] == 5'b10111);    // 0xB8000 - 0xBFFFF
-    assign sel_rom  = (mem_addr[19:15] == 5'b11111);    // 0xF8000 - 0xFFFFF
+    assign sel_ram      = (mem_addr[19:18] == 2'b00);       // 0x00000 - 0x3FFFF
+    assign sel_cart1    = (mem_addr[19:16] == 4'h8) && (cart1_loaded || cart_nvram_en[0]);
+    assign sel_cart1_nv = (mem_addr[19:16] == 4'h9) && (cart1_loaded && cart_nvram_en[0]);
+    assign sel_vram     = (mem_addr[19:15] == 5'b10111);    // 0xB8000 - 0xBFFFF
+    assign sel_cart2    = (mem_addr[19:16] == 4'hC) && (cart2_loaded || cart_nvram_en[1]);
+    assign sel_cart2_nv = (mem_addr[19:16] == 4'hD) && (cart2_loaded && cart_nvram_en[1]);
+    assign sel_rom      = (mem_addr[19:15] == 5'b11111);    // 0xF8000 - 0xFFFFF
 
     // 256 KB System RAM (byte-lane split for clean M10K BRAM inference)
     logic [7:0] sys_ram_lo [0:131071];
@@ -521,20 +539,35 @@ module mindset_top #(
     logic       syscpu_rom_wr;
     logic       sndcpu_rom_wr;
     logic       kbdcpu_rom_wr;
+    logic       cart1_dl_wr;
+    logic       cart1_nv_dl_wr;
+    logic       cart2_dl_wr;
+    logic       cart2_nv_dl_wr;
 
-    assign bios_dl_wr    = ioctl_download && ioctl_wr && (ioctl_index == 8'd0) && (ioctl_addr[24:15] == 10'd0);
-    assign syscpu_rom_wr = ioctl_download && ioctl_wr && (
-                               ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0010)) ||
-                               ((ioctl_index == 8'd1) && (ioctl_addr[24:11] == 14'd0))
-                           );
-    assign sndcpu_rom_wr = ioctl_download && ioctl_wr && (
-                               ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0011)) ||
-                               ((ioctl_index == 8'd2) && (ioctl_addr[24:11] == 14'd0))
-                           );
-    assign kbdcpu_rom_wr = ioctl_download && ioctl_wr && (
-                               ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0012)) ||
-                               ((ioctl_index == 8'd3) && (ioctl_addr[24:11] == 14'd0))
-                           );
+    assign bios_dl_wr     = ioctl_download && ioctl_wr && (ioctl_index == 8'd0) && (ioctl_addr[24:15] == 10'd0);
+    assign syscpu_rom_wr  = ioctl_download && ioctl_wr && (
+                                ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0010)) ||
+                                ((ioctl_index == 8'd1) && (ioctl_addr[24:11] == 14'd0))
+                            );
+    assign sndcpu_rom_wr  = ioctl_download && ioctl_wr && (
+                                ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0011)) ||
+                                ((ioctl_index == 8'd2) && (ioctl_addr[24:11] == 14'd0))
+                            );
+    assign kbdcpu_rom_wr  = ioctl_download && ioctl_wr && (
+                                ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0012)) ||
+                                ((ioctl_index == 8'd3) && (ioctl_addr[24:11] == 14'd0))
+                            );
+    assign cart1_dl_wr    = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:16] == 9'd0);
+    assign cart1_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:12] == 13'h0010);
+    assign cart2_dl_wr    = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:15] == 10'd0);
+    assign cart2_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:12] == 13'h0010);
+
+    always_ff @(posedge clk_sys) begin
+        if (cart1_dl_wr)
+            cart1_loaded <= 1'b1;
+        if (cart2_dl_wr)
+            cart2_loaded <= 1'b1;
+    end
 
     always_ff @(posedge clk_sys) begin
         if (bios_dl_wr && !ioctl_addr[0])
@@ -548,13 +581,99 @@ module mindset_top #(
         rom_q_hi <= bios_rom_hi[mem_addr[14:1]];
     end
 
+    // Front Cartridge Slot 1 (Left): 64 KB ROM / NVRAM (0x80000-0x8FFFF) + 4 KB Hybrid NVRAM (0x90000-0x90FFF)
+    logic [7:0] cart1_lo    [0:32767];
+    logic [7:0] cart1_hi    [0:32767];
+    logic [7:0] cart1_q_lo, cart1_q_hi;
+    logic       cart1_cpu_wr;
+    assign cart1_cpu_wr = mem_access && sel_cart1 && mem_wr_en && !cart1_loaded && cart_nvram_en[0];
+
+    always_ff @(posedge clk_sys) begin
+        if (cart1_dl_wr && !ioctl_addr[0])
+            cart1_lo[ioctl_addr[15:1]] <= ioctl_dout;
+        else if (cart1_cpu_wr && mem_bytesel[0])
+            cart1_lo[mem_addr[15:1]] <= mem_wdata[7:0];
+        cart1_q_lo <= cart1_lo[mem_addr[15:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (cart1_dl_wr && ioctl_addr[0])
+            cart1_hi[ioctl_addr[15:1]] <= ioctl_dout;
+        else if (cart1_cpu_wr && mem_bytesel[1])
+            cart1_hi[mem_addr[15:1]] <= mem_wdata[15:8];
+        cart1_q_hi <= cart1_hi[mem_addr[15:1]];
+    end
+
+    logic [7:0] cart1_nv_lo [0:2047];
+    logic [7:0] cart1_nv_hi [0:2047];
+    logic [7:0] cart1_nv_q_lo, cart1_nv_q_hi;
+
+    always_ff @(posedge clk_sys) begin
+        if (cart1_nv_dl_wr && !ioctl_addr[0])
+            cart1_nv_lo[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (mem_access && sel_cart1_nv && mem_wr_en && mem_bytesel[0])
+            cart1_nv_lo[mem_addr[11:1]] <= mem_wdata[7:0];
+        cart1_nv_q_lo <= cart1_nv_lo[mem_addr[11:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (cart1_nv_dl_wr && ioctl_addr[0])
+            cart1_nv_hi[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (mem_access && sel_cart1_nv && mem_wr_en && mem_bytesel[1])
+            cart1_nv_hi[mem_addr[11:1]] <= mem_wdata[15:8];
+        cart1_nv_q_hi <= cart1_nv_hi[mem_addr[11:1]];
+    end
+
+    // Front Cartridge Slot 2 (Right): 32 KB ROM / NVRAM (0xC0000-0xCFFFF) + 4 KB Hybrid NVRAM (0xD0000-0xD0FFF)
+    logic [7:0] cart2_lo    [0:16383];
+    logic [7:0] cart2_hi    [0:16383];
+    logic [7:0] cart2_q_lo, cart2_q_hi;
+    logic       cart2_cpu_wr;
+    assign cart2_cpu_wr = mem_access && sel_cart2 && mem_wr_en && !cart2_loaded && cart_nvram_en[1];
+
+    always_ff @(posedge clk_sys) begin
+        if (cart2_dl_wr && !ioctl_addr[0])
+            cart2_lo[ioctl_addr[14:1]] <= ioctl_dout;
+        else if (cart2_cpu_wr && mem_bytesel[0])
+            cart2_lo[mem_addr[14:1]] <= mem_wdata[7:0];
+        cart2_q_lo <= cart2_lo[mem_addr[14:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (cart2_dl_wr && ioctl_addr[0])
+            cart2_hi[ioctl_addr[14:1]] <= ioctl_dout;
+        else if (cart2_cpu_wr && mem_bytesel[1])
+            cart2_hi[mem_addr[14:1]] <= mem_wdata[15:8];
+        cart2_q_hi <= cart2_hi[mem_addr[14:1]];
+    end
+
+    logic [7:0] cart2_nv_lo [0:2047];
+    logic [7:0] cart2_nv_hi [0:2047];
+    logic [7:0] cart2_nv_q_lo, cart2_nv_q_hi;
+
+    always_ff @(posedge clk_sys) begin
+        if (cart2_nv_dl_wr && !ioctl_addr[0])
+            cart2_nv_lo[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (mem_access && sel_cart2_nv && mem_wr_en && mem_bytesel[0])
+            cart2_nv_lo[mem_addr[11:1]] <= mem_wdata[7:0];
+        cart2_nv_q_lo <= cart2_nv_lo[mem_addr[11:1]];
+    end
+
+    always_ff @(posedge clk_sys) begin
+        if (cart2_nv_dl_wr && ioctl_addr[0])
+            cart2_nv_hi[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (mem_access && sel_cart2_nv && mem_wr_en && mem_bytesel[1])
+            cart2_nv_hi[mem_addr[11:1]] <= mem_wdata[15:8];
+        cart2_nv_q_hi <= cart2_nv_hi[mem_addr[11:1]];
+    end
+
     // Memory arbiter busy + region tracking (1-cycle synchronous latency)
-    logic [1:0] mem_region_r;
+    logic [2:0] mem_region_r;
     always_ff @(posedge clk_sys) begin
         if (cpu_reset) begin
             mem_busy     <= 1'b0;
             mem_owner_r  <= MEM_OWNER_NONE;
-            mem_region_r <= 2'd0;
+            mem_region_r <= 3'd0;
         end else if (mem_busy) begin
             mem_busy    <= 1'b0;
             mem_owner_r <= MEM_OWNER_NONE;
@@ -562,21 +681,33 @@ module mindset_top #(
             mem_busy    <= 1'b1;
             mem_owner_r <= mem_grant_comb;
             if (sel_ram)
-                mem_region_r <= 2'd1;
+                mem_region_r <= 3'd1;
             else if (sel_vram)
-                mem_region_r <= 2'd2;
+                mem_region_r <= 3'd2;
             else if (sel_rom)
-                mem_region_r <= 2'd3;
+                mem_region_r <= 3'd3;
+            else if (sel_cart1)
+                mem_region_r <= 3'd4;
+            else if (sel_cart1_nv)
+                mem_region_r <= 3'd5;
+            else if (sel_cart2)
+                mem_region_r <= 3'd6;
+            else if (sel_cart2_nv)
+                mem_region_r <= 3'd7;
             else
-                mem_region_r <= 2'd0;
+                mem_region_r <= 3'd0;
         end
     end
 
     always_comb begin
         case (mem_region_r)
-            2'd1:    mem_rdata = {ram_q_hi,  ram_q_lo};
-            2'd2:    mem_rdata = {vram_q_hi, vram_q_lo};
-            2'd3:    mem_rdata = {rom_q_hi,  rom_q_lo};
+            3'd1:    mem_rdata = {ram_q_hi,      ram_q_lo};
+            3'd2:    mem_rdata = {vram_q_hi,     vram_q_lo};
+            3'd3:    mem_rdata = {rom_q_hi,      rom_q_lo};
+            3'd4:    mem_rdata = {cart1_q_hi,    cart1_q_lo};
+            3'd5:    mem_rdata = {cart1_nv_q_hi, cart1_nv_q_lo};
+            3'd6:    mem_rdata = {cart2_q_hi,    cart2_q_lo};
+            3'd7:    mem_rdata = {cart2_nv_q_hi, cart2_nv_q_lo};
             default: mem_rdata = 16'hFFFF;
         endcase
     end
@@ -1043,10 +1174,6 @@ module mindset_top #(
     // -------------------------------------------------------------------------
     // Optional Slot 1 RS-232 Serial Module (INS8250, 0x80C0 - 0x80FF, ID 0x73)
     // -------------------------------------------------------------------------
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic rs232_uart_irq;
-    /* verilator lint_on UNUSEDSIGNAL */
-
     mindset_rs232 rs232 (
         .clk            (clk_sys),
         .reset          (cpu_reset),

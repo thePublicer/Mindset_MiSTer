@@ -494,3 +494,102 @@ def test_sound_i8042_full_system_wav(tmp_path):
         # Last stereo sample should hold the settled 4-pole LPF DAC level (~+8192, ~+8192 in mono fallback)
         assert abs(samples[-2] - 8192) <= 4 and abs(samples[-1] - 8192) <= 4, f"Unexpected final PCM: {samples[-4:]}"
 
+
+def test_rs232_loopback_and_cart_cli(tmp_path):
+    """End-to-end Verilator CLI test verifying split --cart1-lo/--cart1-hi interleaving,
+    --cart1-nvram hybrid RAM, external --rs232-loopback wire (TXD->RXD, RTS->CTS, DTR->DSR),
+    INS8250 INT0 IRQ dispatch, and --log-rs232 byte tracing."""
+    # Split 8 KB LO + 8 KB HI Cart 1 EPROMs -> interleaved 16 KB starting with "AD" (0x4441), 0x5A3C
+    cart_lo = bytearray(b"\xFF" * 4096)
+    cart_hi = bytearray(b"\xFF" * 4096)
+    cart_lo[0], cart_hi[0] = 0x41, 0x44  # 0x4441 ("AD")
+    cart_lo[1], cart_hi[1] = 0x3C, 0x5A  # 0x5A3C
+    lo_path = tmp_path / "cart1_lo.bin"
+    hi_path = tmp_path / "cart1_hi.bin"
+    lo_path.write_bytes(cart_lo)
+    hi_path.write_bytes(cart_hi)
+
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+    code += bytes([0xFA])                                    # cli
+    code += bytes([0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0])      # xor ax,ax; mov ds,ax; mov ss,ax
+    code += bytes([0xBC, 0x00, 0x10])                        # mov sp, 0x1000
+
+    # Verify Cart 1 interleaved words at 0x8000:0000 == 0x4441 and +2 == 0x5A3C (hang if mismatch)
+    code += bytes([0xB8, 0x00, 0x80, 0x8E, 0xC0])            # mov ax, 0x8000; mov es, ax
+    code += bytes([0x26, 0x81, 0x3E, 0x00, 0x00, 0x41, 0x44])# cmp word es:[0], 0x4441
+    code += bytes([0x75, 0xFE])                              # jne $
+    code += bytes([0x26, 0x81, 0x3E, 0x02, 0x00, 0x3C, 0x5A])# cmp word es:[2], 0x5A3C
+    code += bytes([0x75, 0xFE])                              # jne $
+
+    # Verify Cart 1 hybrid 4 KB NVRAM at 0x9000:0000 wraps at +0x1000
+    code += bytes([0xB8, 0x00, 0x90, 0x8E, 0xC0])            # mov ax, 0x9000; mov es, ax
+    code += bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0x77, 0xBB])# mov word es:[0], 0xBB77
+    code += bytes([0x26, 0x81, 0x3E, 0x00, 0x10, 0x77, 0xBB])# cmp word es:[0x1000], 0xBB77
+    code += bytes([0x75, 0xFE])                              # jne $
+
+    # Install INT0 ISR (vector 0x0C -> 0000:0030) at F800:0100
+    code += bytes([0xC7, 0x06, 0x30, 0x00, 0x00, 0x01])
+    code += bytes([0xC7, 0x06, 0x32, 0x00, 0x00, 0xF8])
+    code += bytes([0xC6, 0x06, 0x00, 0x05, 0x00])            # rx byte mailbox [0x500] = 0
+
+    # Unmask PCB INT0 (0xFF38=0, 0xFF28=0xFFEF)
+    code += bytes([0xBA, 0x38, 0xFF, 0x31, 0xC0, 0xEF])
+    code += bytes([0xBA, 0x28, 0xFF, 0xB8, 0xEF, 0xFF, 0xEF])
+
+    # Configure INS8250: DLL=1 (93750 baud @ 1.5 MHz), 8N1, MCR=0x03 (DTR+RTS, NO internal loopback!)
+    code += bytes([0xBA, 0xC6, 0x80, 0xB0, 0x80, 0xEE])      # LCR = 0x80
+    code += bytes([0xBA, 0xC0, 0x80, 0xB0, 0x01, 0xEE])      # DLL = 1
+    code += bytes([0xBA, 0xC2, 0x80, 0xB0, 0x00, 0xEE])      # DLM = 0
+    code += bytes([0xBA, 0xC6, 0x80, 0xB0, 0x03, 0xEE])      # LCR = 0x03
+    code += bytes([0xBA, 0xC8, 0x80, 0xB0, 0x03, 0xEE])      # MCR = 0x03 (DTR=1, RTS=1)
+
+    # Check external loopback MSR (0x80CC): CTS(bit 4) + DSR(bit 5) must both be 1
+    code += bytes([0xBA, 0xCC, 0x80, 0xEC])                  # in al, 0x80CC
+    code += bytes([0x24, 0x30, 0x3C, 0x30, 0x75, 0xFE])      # and al,0x30; cmp al,0x30; jne $
+
+    # Enable RX IRQ (IER=0x01), sti, and send 'M' (0x4D) over external wire loopback
+    code += bytes([0xBA, 0xC2, 0x80, 0xB0, 0x01, 0xEE])      # IER = 0x01
+    code += bytes([0xFB])                                    # sti
+    code += bytes([0xBA, 0xC0, 0x80, 0xB0, 0x4D, 0xEE])      # THR = 'M'
+
+    # Spin until INT0 ISR stores 'M' in [0x500]
+    spin_off = len(code)
+    code += bytes([0x80, 0x3E, 0x00, 0x05, 0x4D])            # cmp byte [0x500], 'M'
+    code += bytes([0x75, (spin_off - (len(code) + 2)) & 0xFF])
+    code += bytes([0xF4])                                    # hlt
+
+    rom[0:len(code)] = code
+    isr = bytearray([
+        0x50, 0x52,                                          # push ax; push dx
+        0xBA, 0xC0, 0x80, 0xEC,                              # mov dx, 0x80C0; in al, dx (RBR)
+        0xA2, 0x00, 0x05,                                    # mov [0x500], al
+        0xBA, 0x22, 0xFF, 0xB8, 0x0C, 0x00, 0xEF,            # EOI INT0
+        0x5A, 0x58, 0xCF,                                    # pop dx; pop ax; iret
+    ])
+    rom[0x0100:0x0100 + len(isr)] = isr
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "rs232_cart_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--cart1-lo", str(lo_path),
+            "--cart1-hi", str(hi_path),
+            "--cart1-nvram",
+            "--rs232-loopback",
+            "--rs232-baud", "93750",
+            "--log-rs232",
+            "--cycles", "40000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "Loaded Cart 1 (0x80000): 8192 bytes + 4 KB NVRAM" in res.stdout, res.stdout
+    assert "RS-232 TX->HOST: 0x4D 'M'" in res.stdout, res.stdout
+
+

@@ -11,6 +11,9 @@ async def load_rom_and_boot(
     sys_rom: bytes | None = None,
     snd_rom: bytes | None = None,
     kbd_rom: bytes | None = None,
+    cart1_rom: bytes | None = None,
+    cart2_rom: bytes | None = None,
+    cart_nvram_en: int = 0,
 ):
     dut.reset.value = 1
     dut.ioctl_download.value = 0
@@ -23,6 +26,7 @@ async def load_rom_and_boot(
     dut.joystick_0.value = 0
     dut.stereo_en.value = 1
     dut.rs232_en.value = 1
+    dut.cart_nvram_en.value = cart_nvram_en
     dut.uart_rxd.value = 1
     dut.uart_cts.value = 0
     dut.uart_dsr.value = 0
@@ -58,8 +62,8 @@ async def load_rom_and_boot(
     dut.ioctl_download.value = 0
     await RisingEdge(dut.clk_sys)
 
-    # Separate indices for Sound (index 2) and Keyboard (index 3) MCU ROMs
-    for idx, blob in ((2, snd_rom), (3, kbd_rom)):
+    # Separate indices for Sound (2), Keyboard (3), Cart 1 (4), and Cart 2 (5)
+    for idx, blob in ((2, snd_rom), (3, kbd_rom), (4, cart1_rom), (5, cart2_rom)):
         if blob is not None:
             dut.ioctl_download.value = 1
             dut.ioctl_index.value = idx
@@ -952,5 +956,120 @@ async def test_s80x86_signed_imul_flags(dut):
     for port, exp in expected.items():
         got = io_writes.get(port)
         assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+
+def build_rs232_cart_test_rom() -> bytes:
+    """80186 ROM verifying Cart 1 ROM + 4 KB hybrid NVRAM, Cart 2 32 KB NVRAM, and RS-232 INT0 IRQ."""
+    rom = bytearray(0x8000)
+    code = bytearray()
+
+    # Setup DS=SS=0, SP=0x1000
+    code += bytes([0xFA])                                    # cli
+    code += bytes([0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0])      # xor ax,ax; mov ds,ax; mov ss,ax
+    code += bytes([0xBC, 0x00, 0x10])                        # mov sp, 0x1000
+
+    # 1) Cart 1 ROM (0x8000:0000): read magic 0x4441, attempt overwrite, verify still 0x4441 -> out 0x9060
+    code += bytes([0xB8, 0x00, 0x80, 0x8E, 0xC0])            # mov ax, 0x8000; mov es, ax
+    code += bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0xAD, 0xDE])# mov word es:[0], 0xDEAD
+    code += bytes([0x26, 0xA1, 0x00, 0x00])                  # mov ax, es:[0]
+    code += bytes([0xBA, 0x60, 0x90, 0xEF])                  # mov dx, 0x9060; out dx, ax
+    code += bytes([0x26, 0xA1, 0x02, 0x00])                  # mov ax, es:[2] (expect 0x1234)
+    code += bytes([0xBA, 0x62, 0x90, 0xEF])                  # mov dx, 0x9062; out dx, ax
+
+    # 2) Cart 1 Hybrid 4 KB NVRAM (0x9000:0000): write 0xCAFE at +0, read back via 4 KB wrap at +0x1000 -> out 0x9064
+    code += bytes([0xB8, 0x00, 0x90, 0x8E, 0xC0])            # mov ax, 0x9000; mov es, ax
+    code += bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0xFE, 0xCA])# mov word es:[0], 0xCAFE
+    code += bytes([0x26, 0xA1, 0x00, 0x10])                  # mov ax, es:[0x1000]
+    code += bytes([0xBA, 0x64, 0x90, 0xEF])                  # mov dx, 0x9064; out dx, ax
+
+    # 3) Cart 2 Pure 32 KB NVRAM (0xC000:0000): write 0xBEEF at +0, 0x55AA at +0x4000, read wrap at +0x8000 -> out 0x9066
+    code += bytes([0xB8, 0x00, 0xC0, 0x8E, 0xC0])            # mov ax, 0xC000; mov es, ax
+    code += bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0xEF, 0xBE])# mov word es:[0], 0xBEEF
+    code += bytes([0x26, 0xC7, 0x06, 0x00, 0x40, 0xAA, 0x55])# mov word es:[0x4000], 0x55AA
+    code += bytes([0x26, 0xA1, 0x00, 0x80])                  # mov ax, es:[0x8000] (wraps to +0 = 0xBEEF)
+    code += bytes([0xBA, 0x66, 0x90, 0xEF])                  # mov dx, 0x9066; out dx, ax
+
+    # 4) Install INT0 ISR (vector 0x0C -> 0000:0030) at F800:0100
+    code += bytes([0xC7, 0x06, 0x30, 0x00, 0x00, 0x01])      # mov word [0x30], 0x0100
+    code += bytes([0xC7, 0x06, 0x32, 0x00, 0x00, 0xF8])      # mov word [0x32], 0xF800
+    code += bytes([0xC6, 0x06, 0x00, 0x05, 0x00])            # mov byte [0x500], 0 (done flag)
+
+    # Unmask PCB INT0 (0xFF38 = 0x0000) and PCB IMASK (0xFF28 = 0xFFEF -> INT0 unmasked)
+    code += bytes([0xBA, 0x38, 0xFF, 0x31, 0xC0, 0xEF])      # mov dx, 0xFF38; xor ax, ax; out dx, ax
+    code += bytes([0xBA, 0x28, 0xFF, 0xB8, 0xEF, 0xFF, 0xEF])# mov dx, 0xFF28; mov ax, 0xFFEF; out dx, ax
+
+    # Configure Slot 1 INS8250 (0x80C0..0x80CE): DLAB=1, DLL=1, DLM=0, LCR=0x03 (8N1), MCR=0x10 (loopback), IER=0x01 (RDA)
+    code += bytes([0xBA, 0xC6, 0x80, 0xB0, 0x80, 0xEE])      # LCR = 0x80
+    code += bytes([0xBA, 0xC0, 0x80, 0xB0, 0x01, 0xEE])      # DLL = 0x01
+    code += bytes([0xBA, 0xC2, 0x80, 0xB0, 0x00, 0xEE])      # DLM = 0x00
+    code += bytes([0xBA, 0xC6, 0x80, 0xB0, 0x03, 0xEE])      # LCR = 0x03 (8N1)
+    code += bytes([0xBA, 0xC8, 0x80, 0xB0, 0x10, 0xEE])      # MCR = 0x10 (loopback)
+    code += bytes([0xBA, 0xC2, 0x80, 0xB0, 0x01, 0xEE])      # IER = 0x01 (ERBFI)
+
+    # Enable CPU interrupts and transmit 0xA5 through loopback -> must trigger INT0!
+    code += bytes([0xFB])                                    # sti
+    code += bytes([0xBA, 0xC0, 0x80, 0xB0, 0xA5, 0xEE])      # THR = 0xA5
+
+    # Spin until ISR sets [0x500] = 1
+    spin_off = len(code)
+    code += bytes([0x80, 0x3E, 0x00, 0x05, 0x00])            # cmp byte [0x500], 0
+    rel = spin_off - (len(code) + 2)
+    code += bytes([0x74, rel & 0xFF])                        # je spin_off
+    code += bytes([0xF4])                                    # hlt
+
+    rom[0:len(code)] = code
+
+    # INT0 ISR at F800:0100: read IIR (0x80C4) into AH, read RBR (0x80C0) into AL, out 0x9068, EOI 0x000C -> 0xFF22
+    isr = bytearray()
+    isr += bytes([0x50, 0x52])                               # push ax; push dx
+    isr += bytes([0xBA, 0xC4, 0x80, 0xEC, 0x88, 0xC4])       # mov dx, 0x80C4; in al, dx; mov ah, al (IIR)
+    isr += bytes([0xBA, 0xC0, 0x80, 0xEC])                   # mov dx, 0x80C0; in al, dx (RBR)
+    isr += bytes([0xBA, 0x68, 0x90, 0xEF])                   # mov dx, 0x9068; out dx, ax ({IIR, RBR})
+    isr += bytes([0xC6, 0x06, 0x00, 0x05, 0x01])             # mov byte [0x500], 1
+    isr += bytes([0xBA, 0x22, 0xFF, 0xB8, 0x0C, 0x00, 0xEF]) # mov dx, 0xFF22; mov ax, 0x000C; out dx, ax (EOI)
+    isr += bytes([0x5A, 0x58, 0xCF])                         # pop dx; pop ax; iret
+    rom[0x0100:0x0100 + len(isr)] = isr
+
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_s80x86_rs232_int0_and_cart_slots(dut):
+    """Verify Cart 1 ROM + 4 KB hybrid NVRAM, Cart 2 32 KB NVRAM, and RS-232 UART -> 80186 INT0 IRQ."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    rom = build_rs232_cart_test_rom()
+    cart1 = bytes([0x41, 0x44, 0x34, 0x12, 0x04, 0x00, 0x00, 0x00])  # "AD", 0x1234, 16 KB
+    await load_rom_and_boot(
+        dut,
+        rom,
+        [range(0, 0x180), range(0x7FF0, 0x8000)],
+        cart1_rom=cart1,
+        cart_nvram_en=0b11,
+    )
+
+    io_writes = {}
+    halted = False
+    for _ in range(35000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            halted = True
+            break
+
+    assert halted, f"RS-232/Cart test ROM did not halt; io_writes={ {hex(k): hex(v) for k, v in io_writes.items()} }"
+    expected = {
+        0x9060: 0x4441,  # Cart 1 ROM magic "AD" (preserved after attempted write)
+        0x9062: 0x1234,  # Cart 1 ROM payload word
+        0x9064: 0xCAFE,  # Cart 1 hybrid 4 KB NVRAM (0x9000:0000 wrapped at 0x9000:1000)
+        0x9066: 0xBEEF,  # Cart 2 pure 32 KB NVRAM (0xC000:0000 wrapped at 0xC000:8000)
+        0x9068: 0x04A5,  # RS-232 INT0 ISR: IIR=0x04 (RDA), RBR=0xA5
+    }
+    for port, exp in expected.items():
+        got = io_writes.get(port)
+        assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
 
 

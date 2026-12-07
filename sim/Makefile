@@ -61,8 +61,14 @@ else
   TRACE_CFLAGS :=
 endif
 
+ifeq ($(IS_WINDOWS),1)
+  WIN_LDFLAGS := -lws2_32
+else
+  WIN_LDFLAGS :=
+endif
+
 SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS)
-SIM_LDFLAGS := $(strip $(PNG_LDFLAGS) $(SDL2_LDFLAGS))
+SIM_LDFLAGS := $(strip $(PNG_LDFLAGS) $(SDL2_LDFLAGS) $(WIN_LDFLAGS))
 
 SIM_BIN := $(BUILD_DIR)/Vmindset_top$(EXEEXT)
 
@@ -153,7 +159,7 @@ all: lint sim
 lint:
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module mindset_top $(CORE_SRCS)
 
-$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp ntsc_composite.hpp
+$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp ntsc_composite.hpp rs232_bridge.hpp
 	@mkdir -p $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build $(TRACE_VFLAGS) -j 0 \
 		--Mdir $(BUILD_DIR) \

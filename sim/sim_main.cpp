@@ -31,6 +31,7 @@
 #endif
 #include "Vmindset_top.h"
 #include "ntsc_composite.hpp"
+#include "rs232_bridge.hpp"
 #include "verilated.h"
 #ifdef USE_TRACE
 #include "verilated_vcd_c.h"
@@ -407,6 +408,10 @@ int main(int argc, char **argv) {
     std::string snd_rom_path;
     std::string kbd_rom_path;
     std::string floppy_path[2];
+    std::string cart_path[2];
+    std::string cart_lo_path[2];
+    std::string cart_hi_path[2];
+    bool cart_nvram_en[2] = {false, false};
     std::string screenshot_path;
     std::string wav_path;
     std::string trace_path;
@@ -420,7 +425,12 @@ int main(int argc, char **argv) {
     bool log_vdp = false;
     bool log_gcp = false;
     bool log_snd = false;
+    bool log_rs232 = false;
     bool stereo_en = true;
+    bool rs232_en = true;
+    mindset_rs232::Rs232Bridge::Mode rs232_mode = mindset_rs232::Rs232Bridge::Mode::IDLE;
+    int rs232_tcp_port = 0;
+    int rs232_baud = 9600;
     bool composite_mode = false;
     float ntsc_hue = 0.0f;
     bool gui_mode = false;
@@ -470,8 +480,39 @@ int main(int argc, char **argv) {
             if (!take_val(floppy_path[0])) return 1;
         } else if (arg == "--floppy-b") {
             if (!take_val(floppy_path[1])) return 1;
+        } else if (arg == "--cart1") {
+            if (!take_val(cart_path[0])) return 1;
+        } else if (arg == "--cart1-lo") {
+            if (!take_val(cart_lo_path[0])) return 1;
+        } else if (arg == "--cart1-hi") {
+            if (!take_val(cart_hi_path[0])) return 1;
+        } else if (arg == "--cart1-nvram") {
+            cart_nvram_en[0] = true;
+        } else if (arg == "--cart2") {
+            if (!take_val(cart_path[1])) return 1;
+        } else if (arg == "--cart2-lo") {
+            if (!take_val(cart_lo_path[1])) return 1;
+        } else if (arg == "--cart2-hi") {
+            if (!take_val(cart_hi_path[1])) return 1;
+        } else if (arg == "--cart2-nvram") {
+            cart_nvram_en[1] = true;
         } else if (arg == "--no-stereo") {
             stereo_en = false;
+        } else if (arg == "--no-rs232") {
+            rs232_en = false;
+        } else if (arg == "--rs232-loopback") {
+            rs232_mode = mindset_rs232::Rs232Bridge::Mode::LOOPBACK;
+        } else if (arg == "--rs232-tcp") {
+            if (!take_val(val)) return 1;
+            rs232_tcp_port = std::atoi(val.c_str());
+            if (rs232_tcp_port <= 0 || rs232_tcp_port > 65535) {
+                std::cerr << "Error: invalid TCP port for --rs232-tcp: " << val << "\n";
+                return 1;
+            }
+            rs232_mode = mindset_rs232::Rs232Bridge::Mode::TCP;
+        } else if (arg == "--rs232-baud") {
+            if (!take_val(val)) return 1;
+            rs232_baud = std::atoi(val.c_str());
         } else if (arg == "--composite" || arg == "--ntsc") {
             composite_mode = true;
         } else if (arg == "--ntsc-hue") {
@@ -516,15 +557,20 @@ int main(int argc, char **argv) {
             log_gcp = true;
         } else if (arg == "--log-snd") {
             log_snd = true;
+        } else if (arg == "--log-rs232") {
+            log_rs232 = true;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
+                      << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram]\n"
+                      << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram]\n"
+                      << "                    [--no-rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>]]\n"
                       << "                    [--no-stereo] [--composite [--ntsc-hue <deg>]]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
                       << "                    [--screenshot <out.png>] [--wav <out.wav>] [--trace <out.vcd>]\n"
-                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd]\n"
+                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd] [--log-rs232]\n"
 #ifdef USE_SDL2
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
@@ -563,8 +609,9 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    // Build BIOS, MCU ROM, and floppy images
+    // Build BIOS, MCU ROM, cartridge, and floppy images
     std::vector<uint8_t> bios_data, sys_rom_data, snd_rom_data, kbd_rom_data;
+    std::vector<uint8_t> cart_data[2];
     std::vector<uint8_t> floppy_data[2];
     if (!bios_path.empty()) {
         if (!read_file(bios_path, bios_data)) return 1;
@@ -581,6 +628,33 @@ int main(int argc, char **argv) {
     if (!sys_rom_path.empty() && !read_file(sys_rom_path, sys_rom_data)) return 1;
     if (!snd_rom_path.empty() && !read_file(snd_rom_path, snd_rom_data)) return 1;
     if (!kbd_rom_path.empty() && !read_file(kbd_rom_path, kbd_rom_data)) return 1;
+    for (int c = 0; c < 2; ++c) {
+        const size_t slot_max = (c == 0) ? 65536ULL : 32768ULL;
+        if (!cart_path[c].empty()) {
+            if (!read_file(cart_path[c], cart_data[c])) return 1;
+        } else if (!cart_lo_path[c].empty() && !cart_hi_path[c].empty()) {
+            std::vector<uint8_t> lo, hi;
+            if (!read_file(cart_lo_path[c], lo) || !read_file(cart_hi_path[c], hi)) return 1;
+            size_t n = std::min(lo.size(), hi.size());
+            cart_data[c].resize(n * 2);
+            for (size_t i = 0; i < n; ++i) {
+                cart_data[c][2 * i]     = lo[i];
+                cart_data[c][2 * i + 1] = hi[i];
+            }
+        }
+        if (!cart_data[c].empty()) {
+            const size_t orig_sz = cart_data[c].size();
+            if (cart_data[c].size() < slot_max) {
+                cart_data[c].resize(slot_max, 0xFF);
+            }
+            std::printf("Loaded Cart %d (%s): %zu bytes%s\n",
+                        c + 1, (c == 0) ? "0x80000" : "0xC0000", orig_sz,
+                        cart_nvram_en[c] ? " + 4 KB NVRAM" : "");
+        } else if (cart_nvram_en[c]) {
+            std::printf("Enabled Cart %d (%s): %zu KB NVRAM\n",
+                        c + 1, (c == 0) ? "0x80000" : "0xC0000", slot_max / static_cast<size_t>(1024));
+        }
+    }
     for (int d = 0; d < 2; ++d) {
         if (!floppy_path[d].empty()) {
             std::vector<uint8_t> raw_in;
@@ -597,6 +671,11 @@ int main(int argc, char **argv) {
                         was_imdu_chess ? " normalized IMDU-sorted Chess 7.0 Track 0" : "",
                         describe_floppy_geom(floppy_data[d].size()));
         }
+    }
+
+    mindset_rs232::Rs232Bridge rs232_bridge;
+    if (!rs232_bridge.init(rs232_mode, rs232_tcp_port, rs232_baud, log_rs232)) {
+        return 1;
     }
 
 #ifdef USE_SDL2
@@ -651,7 +730,8 @@ int main(int argc, char **argv) {
     top.ps2_mouse = 0;
     top.joystick_0 = 0;
     top.stereo_en = stereo_en ? 1 : 0;
-    top.rs232_en = 1;
+    top.rs232_en = rs232_en ? 1 : 0;
+    top.cart_nvram_en = (cart_nvram_en[0] ? 1 : 0) | (cart_nvram_en[1] ? 2 : 0);
     top.uart_rxd = 1;
     top.uart_cts = 0;
     top.uart_dsr = 0;
@@ -698,6 +778,8 @@ int main(int argc, char **argv) {
     load_rom(1, sys_rom_data);
     load_rom(2, snd_rom_data);
     load_rom(3, kbd_rom_data);
+    load_rom(4, cart_data[0]);
+    load_rom(5, cart_data[1]);
 
     // Release reset and mount any floppy images
     top.reset = 0;
@@ -896,6 +978,17 @@ int main(int argc, char **argv) {
             }
         }
 
+        if ((cycles & 0xFFFULL) == 0) {
+            rs232_bridge.poll_network();
+        }
+        {
+            uint8_t rxd = 1, cts = 0, dsr = 0;
+            rs232_bridge.tick(top.uart_txd, top.uart_rts, top.uart_dtr, rxd, cts, dsr);
+            top.uart_rxd = rxd;
+            top.uart_cts = cts;
+            top.uart_dsr = dsr;
+        }
+
         tick();
 
 #ifdef USE_SDL2
@@ -919,18 +1012,19 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (log_io || log_fdc || log_pcb || log_vdp || log_snd) {
+        if (log_io || log_fdc || log_pcb || log_vdp || log_snd || log_rs232) {
             uint16_t addr = top.dbg_last_io_addr;
             bool is_fdc = (addr >= 0x8050 && addr <= 0x8063);
             bool is_pcb = (addr >= 0xFF00);
             bool is_vdp = (addr >= 0x8320 && addr <= 0x8323);
             bool is_snd = ((addr >= 0x82A0 && addr <= 0x82A3) || (addr >= 0x8080 && addr <= 0x80BF));
-            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp) || (log_snd && is_snd))) {
+            bool is_rs232 = (addr >= 0x80C0 && addr <= 0x80FF);
+            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp) || (log_snd && is_snd) || (log_rs232 && is_rs232))) {
                 std::printf("[cyc %llu] %s WR [%04X] = %04X\n",
                             static_cast<unsigned long long>(cycles),
-                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : (is_snd ? "SND" : "IO"))),
+                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : (is_snd ? "SND" : (is_rs232 ? "RS232" : "IO")))),
                             addr, top.dbg_last_io_data);
-            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb) || (log_snd && is_snd))) {
+            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb) || (log_snd && is_snd) || (log_rs232 && is_rs232))) {
                 if (is_pcb) {
                     std::printf("[cyc %llu] PCB RD [%04X] -> %04X\n",
                                 static_cast<unsigned long long>(cycles),
@@ -938,7 +1032,7 @@ int main(int argc, char **argv) {
                 } else {
                     std::printf("[cyc %llu] %s RD [%04X]\n",
                                 static_cast<unsigned long long>(cycles),
-                                is_fdc ? "FDC" : (is_snd ? "SND" : "IO"),
+                                is_fdc ? "FDC" : (is_snd ? "SND" : (is_rs232 ? "RS232" : "IO")),
                                 addr);
                 }
             }
