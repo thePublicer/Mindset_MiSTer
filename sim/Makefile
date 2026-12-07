@@ -137,6 +137,7 @@ CORE_SRCS := \
 	$(RTL_DIR)/mindset_iotrap.sv \
 	$(RTL_DIR)/i8272_fdc.sv \
 	$(RTL_DIR)/mindset_rs232.sv \
+	$(RTL_DIR)/mindset_sasi_hd.sv \
 	$(RTL_DIR)/mindset_top.sv
 
 VFLAGS := \
@@ -152,7 +153,7 @@ define check_xml
 	@$(PYTHON) -c "import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); fails = root.findall('.//failure') + root.findall('.//error'); sys.exit(1 if fails else 0)" $(1)
 endef
 
-.PHONY: all lint sim test test-native test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame clean
+.PHONY: all lint sim test test-native test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-sasi test-cpu test-frame clean
 
 all: lint sim
 
@@ -203,6 +204,10 @@ test-rs232:
 	$(MAKE) -f tests/Makefile.rs232 PYTHON="$(PYTHON)"
 	$(call check_xml,tests/results_rs232.xml)
 
+test-sasi:
+	$(MAKE) -f tests/Makefile.sasi PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_sasi.xml)
+
 test-cpu:
 	$(MAKE) -f tests/Makefile.cpu PYTHON="$(PYTHON)"
 	$(call check_xml,tests/results_cpu.xml)
@@ -217,7 +222,7 @@ test: lint test-frame
 	@echo "Note: Native Windows MSYS2 ran Verilator lint, Vmindset_top.exe build, and pytest frame/blitter tests."
 	@echo "      For cocotb VPI unit tests on Windows (upstream cocotb builds libcocotbvpi_verilator on POSIX only), use WSL2."
 else
-test: lint test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-cpu test-frame
+test: lint test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-sasi test-cpu test-frame
 endif
 
 clean:

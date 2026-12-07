@@ -48,6 +48,7 @@ module mindset_top #(
     input  logic [15:0] joystick_0,
     input  logic        stereo_en,
     input  logic        rs232_en,
+    input  logic        sasi_en,
     input  logic [1:0]  cart_nvram_en,
 
     // Optional Slot 1 RS-232 Serial pins (MiSTer UART_*)
@@ -58,19 +59,21 @@ module mindset_top #(
     input  logic        uart_dsr,
     output logic        uart_dtr,
 
-    // Dual Floppy Virtual Drive interface (MiSTer hps_io VDNUM=2, BLKSZ=2)
-    input  logic [1:0]  img_mounted,
+    // Virtual Drive interface (MiSTer hps_io VDNUM=3, BLKSZ=2: 0=A:, 1=B:, 2=HD C:)
+    input  logic [2:0]  img_mounted,
     input  logic        img_readonly,
     input  logic [63:0] img_size,
     output logic [31:0] sd_lba0,
     output logic [31:0] sd_lba1,
-    output logic [1:0]  sd_rd,
-    output logic [1:0]  sd_wr,
-    input  logic [1:0]  sd_ack,
+    output logic [31:0] sd_lba2,
+    output logic [2:0]  sd_rd,
+    output logic [2:0]  sd_wr,
+    input  logic [2:0]  sd_ack,
     input  logic [8:0]  sd_buff_addr,
     input  logic [7:0]  sd_buff_dout,
     output logic [7:0]  sd_buff_din0,
     output logic [7:0]  sd_buff_din1,
+    output logic [7:0]  sd_buff_din2,
     input  logic        sd_buff_wr,
 
     // External interrupt / DMA / timer hooks (for peripherals & testbenches)
@@ -99,6 +102,7 @@ module mindset_top #(
     output logic        led_green,
     output logic        led_fdd0,
     output logic        led_fdd1,
+    output logic        led_hd,
 
     // Debug / simulation observation ports
     output logic [19:0] dbg_bus_addr,
@@ -258,7 +262,6 @@ module mindset_top #(
 
     assign pcb_io_match   = !reloc_is_mem && d_io  && (data_m_addr[15:8] == reloc_base[7:0]);
     assign pcb_mem_match  =  reloc_is_mem && !d_io && (data_m_addr[19:8] == reloc_base[11:0]);
-    assign cpu_pcb_access = data_m_access && (pcb_io_match || pcb_mem_match);
 
     // DMA bus-master wires from PCB
     logic        dma_req;
@@ -269,6 +272,9 @@ module mindset_top #(
     logic [15:0] dma_wdata;
     logic [15:0] dma_rdata;
     logic        dma_ack;
+    logic        dma_unsync_active;
+
+    assign cpu_pcb_access = data_m_access && (pcb_io_match || pcb_mem_match) && !dma_unsync_active;
 
     logic        vdp_irq_vblank;
     logic        vdp_irq_scanline;
@@ -293,33 +299,34 @@ module mindset_top #(
     };
 
     i80186_pcb pcb (
-        .clk          (clk_sys),
-        .reset        (cpu_reset),
-        .ce_6m        (ce_6m),
-        .reg_access   (cpu_pcb_access),
-        .reg_wr_en    (data_m_wr_en),
-        .reg_bytesel  (data_m_bytesel),
-        .reg_addr     (data_m_addr[7:1]),
-        .reg_wdata    (data_m_data_out),
-        .reg_rdata    (pcb_rdata),
-        .reg_ack      (pcb_ack),
-        .reloc_is_mem (reloc_is_mem),
-        .reloc_base   (reloc_base),
-        .cpu_intr     (pcb_cpu_intr),
-        .cpu_irq      (pcb_cpu_irq),
-        .cpu_inta     (cpu_inta),
-        .ext_int      (pcb_ext_int),
-        .tmrin        (tmrin),
-        .tmrout       (pcb_tmrout),
-        .ext_drq      (pcb_ext_drq),
-        .dma_req      (dma_req),
-        .dma_is_io    (dma_is_io),
-        .dma_addr     (dma_addr),
-        .dma_wr_en    (dma_wr_en),
-        .dma_bytesel  (dma_bytesel),
-        .dma_wdata    (dma_wdata),
-        .dma_rdata    (dma_rdata),
-        .dma_ack      (dma_ack)
+        .clk               (clk_sys),
+        .reset             (cpu_reset),
+        .ce_6m             (ce_6m),
+        .reg_access        (cpu_pcb_access),
+        .reg_wr_en         (data_m_wr_en),
+        .reg_bytesel       (data_m_bytesel),
+        .reg_addr          (data_m_addr[7:1]),
+        .reg_wdata         (data_m_data_out),
+        .reg_rdata         (pcb_rdata),
+        .reg_ack           (pcb_ack),
+        .reloc_is_mem      (reloc_is_mem),
+        .reloc_base        (reloc_base),
+        .cpu_intr          (pcb_cpu_intr),
+        .cpu_irq           (pcb_cpu_irq),
+        .cpu_inta          (cpu_inta),
+        .ext_int           (pcb_ext_int),
+        .tmrin             (tmrin),
+        .tmrout            (pcb_tmrout),
+        .ext_drq           (pcb_ext_drq),
+        .dma_req           (dma_req),
+        .dma_is_io         (dma_is_io),
+        .dma_addr          (dma_addr),
+        .dma_wr_en         (dma_wr_en),
+        .dma_bytesel       (dma_bytesel),
+        .dma_wdata         (dma_wdata),
+        .dma_rdata         (dma_rdata),
+        .dma_ack           (dma_ack),
+        .dma_unsync_active (dma_unsync_active)
     );
 
     // Route CPU data bus between PCB, External I/O, and Data Memory
@@ -420,7 +427,7 @@ module mindset_top #(
             mem_grant_comb = MEM_OWNER_DMA;
         else if (gcp_mem_req)
             mem_grant_comb = MEM_OWNER_GCP;
-        else if (cpu_mem_access)
+        else if (cpu_mem_access && !dma_unsync_active)
             mem_grant_comb = MEM_OWNER_CPU;
         else
             mem_grant_comb = MEM_OWNER_NONE;
@@ -480,8 +487,8 @@ module mindset_top #(
     logic sel_cart1_nv;
     logic sel_cart2;
     logic sel_cart2_nv;
-    logic cart1_loaded = 1'b0;
-    logic cart2_loaded = 1'b0;
+    logic cart1_loaded;
+    logic cart2_loaded;
 
     assign sel_ram      = (mem_addr[19:18] == 2'b00);       // 0x00000 - 0x3FFFF
     assign sel_cart1    = (mem_addr[19:16] == 4'h8) && (cart1_loaded || cart_nvram_en[0]);
@@ -730,7 +737,7 @@ module mindset_top #(
     logic [15:0] io_bus_wdata;
 
     assign io_grant_dma   = !io_busy && dma_io_req;
-    assign io_start       = !io_busy && (dma_io_req || cpu_io_access);
+    assign io_start       = !io_busy && (dma_io_req || (cpu_io_access && !dma_unsync_active));
     assign io_bus_addr    = io_grant_dma ? dma_addr[15:1] : data_m_addr[15:1];
     assign io_bus_wr_en   = io_grant_dma ? dma_wr_en      : data_m_wr_en;
     assign io_bus_bytesel = io_grant_dma ? dma_bytesel    : data_m_bytesel;
@@ -748,6 +755,7 @@ module mindset_top #(
     //   0x8062          : i8272A Command/Data/Result FIFO (RW)
     //   0x8080 - 0x80BF : Slot 0 Stereo Sound Module (ID 0x13 or i8042)
     //   0x80C0 - 0x80FF : Slot 1 RS-232 Serial Module (ID 0x73/0xF3 or INS8250)
+    //   0x8100 - 0x813F : Slot 2 SASI Hard Disk Module (ID 0x6F or Xebec S1410)
     //   0x8280 - 0x8283 : System MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x82A0 - 0x82A3 : On-board Sound MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x8300 - 0x8301 : GCP Blitter
@@ -763,6 +771,7 @@ module mindset_top #(
     logic fdc_fifo_sel;
     logic slot0_io_sel;
     logic slot1_io_sel;
+    logic slot2_io_sel;
     logic syscpu_io_sel;
     logic sndcpu_io_sel;
     logic vdp_io_sel;
@@ -779,6 +788,7 @@ module mindset_top #(
     assign fdc_fifo_sel    = (io_bus_addr[15:1] == 15'h4031);
     assign slot0_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_10);
     assign slot1_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_11);
+    assign slot2_io_sel    = (io_bus_addr[15:6] == 10'b1000_0001_00);
     assign syscpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1000_00);
     assign sndcpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1010_00);
     assign vdp_io_sel      = (io_bus_addr[15:2] == 14'b1000_0011_0010_00);
@@ -795,6 +805,9 @@ module mindset_top #(
 
     logic        rs232_host_rd, rs232_host_wr;
     logic [7:0]  rs232_host_rdata;
+
+    logic        sasi_host_rd, sasi_host_wr;
+    logic [7:0]  sasi_host_rdata;
 
     logic        syscpu_host_rd, syscpu_host_wr;
     logic        snd_ob_rd,      snd_ob_wr;
@@ -817,6 +830,9 @@ module mindset_top #(
 
     assign rs232_host_rd  = io_start && slot1_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
     assign rs232_host_wr  = io_start && slot1_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
+
+    assign sasi_host_rd   = io_start && slot2_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
+    assign sasi_host_wr   = io_start && slot2_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
 
     assign syscpu_host_rd = io_start && syscpu_io_sel && !io_bus_wr_en && io_bus_bytesel[0];
     assign syscpu_host_wr = io_start && syscpu_io_sel &&  io_bus_wr_en && io_bus_bytesel[0];
@@ -927,6 +943,8 @@ module mindset_top #(
                     io_fast_rdata_r <= {8'h00, snd_slot0_rdata};
                 else if (slot1_io_sel)
                     io_fast_rdata_r <= {8'h00, rs232_host_rdata};
+                else if (slot2_io_sel)
+                    io_fast_rdata_r <= {8'h00, sasi_host_rdata};
                 else
                     io_fast_rdata_r <= 16'h0000;
 
@@ -1153,14 +1171,14 @@ module mindset_top #(
         .fdc_int      (fdc_int),
         .fdc_drq      (fdc_drq),
         .drive_led    (fdc_drive_led),
-        .img_mounted  (img_mounted),
+        .img_mounted  (img_mounted[1:0]),
         .img_readonly (img_readonly),
         .img_size     (img_size),
         .sd_lba0      (sd_lba0),
         .sd_lba1      (sd_lba1),
-        .sd_rd        (sd_rd),
-        .sd_wr        (sd_wr),
-        .sd_ack       (sd_ack),
+        .sd_rd        (sd_rd[1:0]),
+        .sd_wr        (sd_wr[1:0]),
+        .sd_ack       (sd_ack[1:0]),
         .sd_buff_addr (sd_buff_addr),
         .sd_buff_dout (sd_buff_dout),
         .sd_buff_din0 (sd_buff_din0),
@@ -1192,6 +1210,33 @@ module mindset_top #(
         .uart_dsr       (uart_dsr),
         .uart_dtr       (uart_dtr),
         .uart_irq       (rs232_uart_irq)
+    );
+
+    // -------------------------------------------------------------------------
+    // Optional Slot 2 SASI Hard Disk Module (Xebec S1410, 0x8100 - 0x813F, ID 0x6F)
+    // -------------------------------------------------------------------------
+    mindset_sasi_hd sasi_hd (
+        .clk            (clk_sys),
+        .reset          (cpu_reset),
+        .sasi_en        (sasi_en),
+        .module_id_mode (module_id_mode),
+        .host_rd        (sasi_host_rd),
+        .host_wr        (sasi_host_wr),
+        .reg_sel        (io_bus_addr[5:4]),
+        .host_wdata     (io_bus_wdata[7:0]),
+        .host_rdata     (sasi_host_rdata),
+        .img_mounted    (img_mounted[2]),
+        .img_readonly   (img_readonly),
+        .img_size       (img_size),
+        .sd_lba         (sd_lba2),
+        .sd_rd          (sd_rd[2]),
+        .sd_wr          (sd_wr[2]),
+        .sd_ack         (sd_ack[2]),
+        .sd_buff_addr   (sd_buff_addr),
+        .sd_buff_dout   (sd_buff_dout),
+        .sd_buff_din    (sd_buff_din2),
+        .sd_buff_wr     (sd_buff_wr),
+        .led_hd         (led_hd)
     );
 
 endmodule

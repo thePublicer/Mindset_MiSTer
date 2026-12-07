@@ -408,6 +408,8 @@ int main(int argc, char **argv) {
     std::string snd_rom_path;
     std::string kbd_rom_path;
     std::string floppy_path[2];
+    std::string hd_path;
+    bool hd_readonly = false;
     std::string cart_path[2];
     std::string cart_lo_path[2];
     std::string cart_hi_path[2];
@@ -426,8 +428,10 @@ int main(int argc, char **argv) {
     bool log_gcp = false;
     bool log_snd = false;
     bool log_rs232 = false;
+    bool log_sasi = false;
     bool stereo_en = true;
     bool rs232_en = true;
+    bool sasi_en = true;
     mindset_rs232::Rs232Bridge::Mode rs232_mode = mindset_rs232::Rs232Bridge::Mode::IDLE;
     int rs232_tcp_port = 0;
     int rs232_baud = 9600;
@@ -480,6 +484,12 @@ int main(int argc, char **argv) {
             if (!take_val(floppy_path[0])) return 1;
         } else if (arg == "--floppy-b") {
             if (!take_val(floppy_path[1])) return 1;
+        } else if (arg == "--hd" || arg == "--hdd") {
+            if (!take_val(hd_path)) return 1;
+        } else if (arg == "--hd-ro") {
+            hd_readonly = true;
+        } else if (arg == "--no-sasi") {
+            sasi_en = false;
         } else if (arg == "--cart1") {
             if (!take_val(cart_path[0])) return 1;
         } else if (arg == "--cart1-lo") {
@@ -559,10 +569,13 @@ int main(int argc, char **argv) {
             log_snd = true;
         } else if (arg == "--log-rs232") {
             log_rs232 = true;
+        } else if (arg == "--log-sasi") {
+            log_sasi = true;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
                       << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
+                      << "                    [--hd <disk.hdv> [--hd-ro]] [--no-sasi]\n"
                       << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram]\n"
                       << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram]\n"
                       << "                    [--no-rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>]]\n"
@@ -570,7 +583,7 @@ int main(int argc, char **argv) {
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
                       << "                    [--screenshot <out.png>] [--wav <out.wav>] [--trace <out.vcd>]\n"
-                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd] [--log-rs232]\n"
+                      << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd] [--log-rs232] [--log-sasi]\n"
 #ifdef USE_SDL2
                       << "\nSDL2 GUI Controls (built with SDL2 support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
@@ -609,10 +622,12 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    // Build BIOS, MCU ROM, cartridge, and floppy images
+    // Build BIOS, MCU ROM, cartridge, floppy, and hard disk images
     std::vector<uint8_t> bios_data, sys_rom_data, snd_rom_data, kbd_rom_data;
     std::vector<uint8_t> cart_data[2];
     std::vector<uint8_t> floppy_data[2];
+    std::vector<uint8_t> hd_data;
+    bool hd_dirty = false;
     if (!bios_path.empty()) {
         if (!read_file(bios_path, bios_data)) return 1;
     } else if (!rom_lo_path.empty() && !rom_hi_path.empty()) {
@@ -671,6 +686,17 @@ int main(int argc, char **argv) {
                         was_imdu_chess ? " normalized IMDU-sorted Chess 7.0 Track 0" : "",
                         describe_floppy_geom(floppy_data[d].size()));
         }
+    }
+    if (!hd_path.empty()) {
+        if (!read_file(hd_path, hd_data)) return 1;
+        const char *hd_geom = (hd_data.size() <= 12582912ULL)
+            ? "Type 0: 306x4x17 ~10MB ST-412"
+            : ((hd_data.size() <= 31457280ULL)
+                ? "Type 2: 612x4x17 ~20MB HH-725"
+                : "Type 3: 841x8x17 ~57MB");
+        std::printf("Mounted SASI Hard Disk C: %s (%zu bytes, %s%s)\n",
+                    hd_path.c_str(), hd_data.size(), hd_geom,
+                    hd_readonly ? ", read-only" : "");
     }
 
     mindset_rs232::Rs232Bridge rs232_bridge;
@@ -731,6 +757,7 @@ int main(int argc, char **argv) {
     top.joystick_0 = 0;
     top.stereo_en = stereo_en ? 1 : 0;
     top.rs232_en = rs232_en ? 1 : 0;
+    top.sasi_en = sasi_en ? 1 : 0;
     top.cart_nvram_en = (cart_nvram_en[0] ? 1 : 0) | (cart_nvram_en[1] ? 2 : 0);
     top.uart_rxd = 1;
     top.uart_cts = 0;
@@ -767,6 +794,14 @@ int main(int argc, char **argv) {
             top.img_size = static_cast<uint64_t>(floppy_data[d].size());
             top.img_readonly = 0;
             top.img_mounted = (1U << d);
+            tick();
+            top.img_mounted = 0;
+            tick();
+        }
+        if (!hd_data.empty()) {
+            top.img_size = static_cast<uint64_t>(hd_data.size());
+            top.img_readonly = hd_readonly ? 1 : 0;
+            top.img_mounted = (1U << 2);
             tick();
             top.img_mounted = 0;
             tick();
@@ -918,29 +953,30 @@ int main(int argc, char **argv) {
                 sdl.update_title_if_due(
                     cycles,
                     top.led_red != 0, top.led_yellow != 0, top.led_green != 0,
-                    top.led_fdd0 != 0, top.led_fdd1 != 0,
+                    top.led_fdd0 != 0, (top.led_fdd1 != 0) || (top.led_hd != 0),
                     composite_mode
                 );
             }
         }
 #endif
 
-        // Service virtual floppy SD requests (512-byte sectors)
+        // Service virtual drive SD requests (512-byte sectors: 0=A:, 1=B:, 2=HD C:)
         top.sd_buff_wr = 0;
         if (sd_active_drv < 0) {
             top.sd_ack = 0;
-            for (int d = 0; d < 2; ++d) {
+            for (int d = 0; d < 3; ++d) {
                 if ((top.sd_rd & (1U << d)) || (top.sd_wr & (1U << d))) {
                     sd_active_drv = d;
                     sd_active_wr  = (top.sd_wr & (1U << d)) != 0;
-                    sd_active_lba = (d == 0) ? top.sd_lba0 : top.sd_lba1;
+                    sd_active_lba = (d == 0) ? top.sd_lba0 : ((d == 1) ? top.sd_lba1 : top.sd_lba2);
                     sd_byte_pos   = 0;
                     sd_wr_phase   = 0;
                     top.sd_ack    = (1U << d);
                     top.sd_buff_addr = 0;
-                    if (log_fdc) {
-                        std::printf("[cyc %llu] FDC SD %s drv=%c lba=%u\n",
+                    if ((d < 2 && log_fdc) || (d == 2 && log_sasi)) {
+                        std::printf("[cyc %llu] %s SD %s drv=%c lba=%u\n",
                                     static_cast<unsigned long long>(cycles),
+                                    (d == 2) ? "SASI" : "FDC",
                                     sd_active_wr ? "WR" : "RD",
                                     'A' + d, sd_active_lba);
                     }
@@ -949,7 +985,7 @@ int main(int argc, char **argv) {
             }
         } else {
             size_t base = static_cast<size_t>(sd_active_lba) * 512ULL;
-            auto &img = floppy_data[sd_active_drv];
+            auto &img = (sd_active_drv < 2) ? floppy_data[sd_active_drv] : hd_data;
             if (!sd_active_wr) {
                 if (sd_byte_pos < 512) {
                     top.sd_buff_addr = static_cast<uint16_t>(sd_byte_pos);
@@ -966,8 +1002,12 @@ int main(int argc, char **argv) {
                         top.sd_buff_addr = static_cast<uint16_t>(sd_byte_pos);
                         sd_wr_phase = 1;
                     } else {
-                        uint8_t val = (sd_active_drv == 0) ? top.sd_buff_din0 : top.sd_buff_din1;
-                        if (base + sd_byte_pos < img.size()) img[base + sd_byte_pos] = val;
+                        uint8_t val = (sd_active_drv == 0) ? top.sd_buff_din0
+                                    : ((sd_active_drv == 1) ? top.sd_buff_din1 : top.sd_buff_din2);
+                        if (base + sd_byte_pos < img.size()) {
+                            img[base + sd_byte_pos] = val;
+                            if (sd_active_drv == 2) hd_dirty = true;
+                        }
                         sd_byte_pos++;
                         sd_wr_phase = 0;
                     }
@@ -1012,19 +1052,20 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (log_io || log_fdc || log_pcb || log_vdp || log_snd || log_rs232) {
+        if (log_io || log_fdc || log_pcb || log_vdp || log_snd || log_rs232 || log_sasi) {
             uint16_t addr = top.dbg_last_io_addr;
             bool is_fdc = (addr >= 0x8050 && addr <= 0x8063);
             bool is_pcb = (addr >= 0xFF00);
             bool is_vdp = (addr >= 0x8320 && addr <= 0x8323);
             bool is_snd = ((addr >= 0x82A0 && addr <= 0x82A3) || (addr >= 0x8080 && addr <= 0x80BF));
             bool is_rs232 = (addr >= 0x80C0 && addr <= 0x80FF);
-            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp) || (log_snd && is_snd) || (log_rs232 && is_rs232))) {
+            bool is_sasi = (addr >= 0x8100 && addr <= 0x813F);
+            if (top.dbg_io_wr && (log_io || (log_fdc && is_fdc) || (log_pcb && is_pcb) || (log_vdp && is_vdp) || (log_snd && is_snd) || (log_rs232 && is_rs232) || (log_sasi && is_sasi))) {
                 std::printf("[cyc %llu] %s WR [%04X] = %04X\n",
                             static_cast<unsigned long long>(cycles),
-                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : (is_snd ? "SND" : (is_rs232 ? "RS232" : "IO")))),
+                            is_pcb ? "PCB" : (is_fdc ? "FDC" : (is_vdp ? "VDP" : (is_snd ? "SND" : (is_rs232 ? "RS232" : (is_sasi ? "SASI" : "IO"))))),
                             addr, top.dbg_last_io_data);
-            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb) || (log_snd && is_snd) || (log_rs232 && is_rs232))) {
+            } else if (top.dbg_io_rd && (log_io || (log_fdc && is_fdc && addr != 0x8060 && addr != 0x8054) || (log_pcb && is_pcb) || (log_snd && is_snd) || (log_rs232 && is_rs232) || (log_sasi && is_sasi && addr != 0x8110))) {
                 if (is_pcb) {
                     std::printf("[cyc %llu] PCB RD [%04X] -> %04X\n",
                                 static_cast<unsigned long long>(cycles),
@@ -1032,7 +1073,7 @@ int main(int argc, char **argv) {
                 } else {
                     std::printf("[cyc %llu] %s RD [%04X]\n",
                                 static_cast<unsigned long long>(cycles),
-                                is_fdc ? "FDC" : (is_snd ? "SND" : (is_rs232 ? "RS232" : "IO")),
+                                is_fdc ? "FDC" : (is_snd ? "SND" : (is_rs232 ? "RS232" : (is_sasi ? "SASI" : "IO"))),
                                 addr);
                 }
             }
@@ -1087,6 +1128,18 @@ int main(int argc, char **argv) {
         sdl.shutdown();
     }
 #endif
+
+    if (hd_dirty && !hd_readonly && !hd_path.empty()) {
+        std::ofstream hdf(hd_path, std::ios::binary | std::ios::trunc);
+        if (hdf) {
+            hdf.write(reinterpret_cast<const char *>(hd_data.data()),
+                      static_cast<std::streamsize>(hd_data.size()));
+            std::printf("Saved modified SASI Hard Disk C: %s (%zu bytes)\n",
+                        hd_path.c_str(), hd_data.size());
+        } else {
+            std::cerr << "Warning: failed to write back modified HD image: " << hd_path << "\n";
+        }
+    }
 
     if (!screenshot_path.empty()) {
         const auto &out_fb = prepare_display_fb(have_frame ? completed_fb : fb);

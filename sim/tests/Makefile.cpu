@@ -62,6 +62,7 @@ VERILOG_SOURCES := \
 	$(RTL_DIR)/mindset_iotrap.sv \
 	$(RTL_DIR)/i8272_fdc.sv \
 	$(RTL_DIR)/mindset_rs232.sv \
+	$(RTL_DIR)/mindset_sasi_hd.sv \
 	$(RTL_DIR)/mindset_top.sv
 
 TOPLEVEL := mindset_top

@@ -1,0 +1,10 @@
+include tests/common.mk
+
+VERILOG_SOURCES := $(RTL_DIR)/mindset_sasi_hd.sv
+TOPLEVEL := mindset_sasi_hd
+MODULE := test_sasi_hd
+EXTRA_ARGS := -Wall -Wno-GENUNNAMED
+SIM_BUILD := tests/sim_build_sasi
+COCOTB_RESULTS_FILE := tests/results_sasi.xml
+
+include $(COCOTB_MAKEFILES)/Makefile.sim

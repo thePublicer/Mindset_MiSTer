@@ -52,12 +52,14 @@ localparam CONF_STR = {
 	"-;",
 	"S0,IMGDSK,Mount Floppy A:;",
 	"S1,IMGDSK,Mount Floppy B:;",
+	"S2,HDVIMG,Mount Hard Disk C:;",
 	"F4,ROMBIN,Load Cart 1 (Left):;",
 	"F5,ROMBIN,Load Cart 2 (Right):;",
 	"-;",
 	"P1,Hardware;",
 	"P1O[2],Stereo Sound Module,Enabled,Disabled;",
 	"P1O[7],RS-232 Serial Module,Enabled,Disabled;",
+	"P1O[14],SASI Hard Disk,Enabled,Disabled;",
 	"P1O[12],Cart 1 NVRAM,Disabled,Enabled;",
 	"P1O[13],Cart 2 NVRAM,Disabled,Enabled;",
 	"P2,Audio & Video;",
@@ -86,22 +88,23 @@ wire  [24:0] ioctl_addr;
 wire   [7:0] ioctl_dout;
 wire         ioctl_wr;
 
-wire   [1:0] img_mounted;
+wire   [2:0] img_mounted;
 wire         img_readonly;
 wire  [63:0] img_size;
-wire  [31:0] sd_lba[2];
-wire   [5:0] sd_blk_cnt[2];
+wire  [31:0] sd_lba[3];
+wire   [5:0] sd_blk_cnt[3];
 assign sd_blk_cnt[0] = 6'd0;
 assign sd_blk_cnt[1] = 6'd0;
-wire   [1:0] sd_rd;
-wire   [1:0] sd_wr;
-wire   [1:0] sd_ack;
+assign sd_blk_cnt[2] = 6'd0;
+wire   [2:0] sd_rd;
+wire   [2:0] sd_wr;
+wire   [2:0] sd_ack;
 wire   [8:0] sd_buff_addr;
 wire   [7:0] sd_buff_dout;
-wire   [7:0] sd_buff_din[2];
+wire   [7:0] sd_buff_din[3];
 wire         sd_buff_wr;
 
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(2), .BLKSZ(2)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(3), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -158,7 +161,7 @@ wire        ce_pix;
 wire        hblank, vblank, hsync, vsync, vga_de_core;
 wire  [7:0] vga_r_core, vga_g_core, vga_b_core;
 wire [15:0] audio_l, audio_r;
-wire        led_red, led_yellow, led_green, led_fdd0, led_fdd1;
+wire        led_red, led_yellow, led_green, led_fdd0, led_fdd1, led_hd;
 
 mindset_top mindset
 (
@@ -176,6 +179,7 @@ mindset_top mindset
 	.joystick_0     (joystick_0),
 	.stereo_en      (~status[2]),
 	.rs232_en       (~status[7]),
+	.sasi_en        (~status[14]),
 	.cart_nvram_en  ({status[13], status[12]}),
 
 	.uart_rxd       (UART_RXD),
@@ -190,6 +194,7 @@ mindset_top mindset
 	.img_size       (img_size),
 	.sd_lba0        (sd_lba[0]),
 	.sd_lba1        (sd_lba[1]),
+	.sd_lba2        (sd_lba[2]),
 	.sd_rd          (sd_rd),
 	.sd_wr          (sd_wr),
 	.sd_ack         (sd_ack),
@@ -197,6 +202,7 @@ mindset_top mindset
 	.sd_buff_dout   (sd_buff_dout),
 	.sd_buff_din0   (sd_buff_din[0]),
 	.sd_buff_din1   (sd_buff_din[1]),
+	.sd_buff_din2   (sd_buff_din[2]),
 	.sd_buff_wr     (sd_buff_wr),
 
 	.ext_int        (4'b0000),
@@ -221,6 +227,7 @@ mindset_top mindset
 	.led_green      (led_green),
 	.led_fdd0       (led_fdd0),
 	.led_fdd1       (led_fdd1),
+	.led_hd         (led_hd),
 
 	.dbg_bus_addr     (),
 	.dbg_bus_data     (),
@@ -297,7 +304,7 @@ assign AUDIO_L = audio_l;
 assign AUDIO_R = audio_r;
 
 assign LED_USER  = led_red | led_yellow | led_green | ioctl_download;
-assign LED_DISK  = {1'b1, led_fdd0 | led_fdd1};
+assign LED_DISK  = {1'b1, led_fdd0 | led_fdd1 | led_hd};
 assign LED_POWER = {1'b1, ~reset};
 
 endmodule

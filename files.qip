@@ -9,6 +9,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/mindset_sound.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mindset_iotrap.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/i8272_fdc.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mindset_rs232.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mindset_sasi_hd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mindset_top.sv
 set_global_assignment -name SDC_FILE Mindset.sdc
 set_global_assignment -name SYSTEMVERILOG_FILE Mindset.sv

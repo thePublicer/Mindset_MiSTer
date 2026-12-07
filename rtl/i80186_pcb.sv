@@ -53,7 +53,8 @@ module i80186_pcb (
     output logic [1:0]  dma_bytesel,
     output logic [15:0] dma_wdata,
     input  logic [15:0] dma_rdata,
-    input  logic        dma_ack
+    input  logic        dma_ack,
+    output logic        dma_unsync_active
 );
 
     // =========================================================================
@@ -253,6 +254,11 @@ module i80186_pcb (
                               (unsync || ext_sync || dma_tmr_pend[c]);
         end
     end
+
+    // Real 80186 holds off the CPU during unsynchronized DMA bursts until TC reaches 0
+    assign dma_unsync_active =
+        (dma_con[0][1] && !intr_status[15] && (dma_con[0][7:6] == 2'b00) && !dma_con[0][4]) ||
+        (dma_con[1][1] && !intr_status[15] && (dma_con[1][7:6] == 2'b00) && !dma_con[1][4]);
 
     typedef enum logic [2:0] {
         DMA_IDLE  = 3'd0,

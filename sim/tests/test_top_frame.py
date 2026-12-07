@@ -593,3 +593,106 @@ def test_rs232_loopback_and_cart_cli(tmp_path):
     assert "RS-232 TX->HOST: 0x4D 'M'" in res.stdout, res.stdout
 
 
+def test_sasi_hd_dma1_boot_cli(tmp_path):
+    """End-to-end Verilator CLI test verifying Slot 2 SASI Hard Disk (0x8100-0x813F),
+    80186 unsynchronized DMA1 (0xA206 read / 0x1606 write) sector transfers, and
+    persistent write-back to the --hd disk image."""
+    hd_path = tmp_path / "mindset_c.hdv"
+    disk = bytearray(16 * 512)
+    # Seed LBA 0 with a signature + recognizable pattern
+    disk[0:4] = b"MSET"
+    disk[510:512] = b"\x55\xAA"
+    hd_path.write_bytes(disk)
+
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+    code += bytes([0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x10])  # cli; ds=ss=0; sp=0x1000
+
+    def out16(port: int, val: int):
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB8]) + struct.pack("<H", val))
+        code.extend(bytes([0xEF]))
+
+    def out8(port: int, val: int):
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB0, val & 0xFF, 0xEE]))
+
+    def wait_status(mask: int, exp: int):
+        loop = len(code)
+        code.extend(bytes([0xBA, 0x10, 0x81, 0xEC]))           # mov dx, 0x8110; in al, dx
+        code.extend(bytes([0x24, mask, 0x3C, exp]))            # and al, mask; cmp al, exp
+        code.extend(bytes([0x75, (loop - (len(code) + 2)) & 0xFF]))
+
+    def send_cdb(cdb: bytes):
+        out8(0x8120, 0x01)                                     # Select Target 0
+        for b in cdb:
+            wait_status(0x90, 0x00)                            # *REQ=0, *C/D=0
+            out8(0x8130, b)
+
+    def read_status_ok():
+        wait_status(0x80, 0x00)
+        code.extend(bytes([0xBA, 0x30, 0x81, 0xEC, 0x3C, 0x00, 0x75, 0xFE]))  # status == 0
+        wait_status(0x80, 0x00)
+        code.extend(bytes([0xBA, 0x30, 0x81, 0xEC, 0x3C, 0x00, 0x75, 0xFE]))  # msg == 0
+
+    # 1) Verify DIP switch port 0x8120 == 0x7F (Type 0: <=12MB, bit 6 = 1)
+    code.extend(bytes([0xBA, 0x20, 0x81, 0xEC, 0x3C, 0x7F, 0x75, 0xFE]))
+
+    # 2) SASI Read (0x08) LBA=0, count=1 via 80186 unsync DMA1 (0x8130 -> 0000:7C00)
+    out16(0xFFD0, 0x8130)  # D1SRCL = 0x8130 (IO)
+    out16(0xFFD2, 0x0000)
+    out16(0xFFD4, 0x7C00)  # D1DSTL = 0x7C00 (RAM)
+    out16(0xFFD6, 0x0000)
+    send_cdb(bytes([0x08, 0x00, 0x00, 0x00, 0x01, 0x00]))
+    wait_status(0x90, 0x10)  # *REQ=0, *C/D=1 (Data phase)
+    out16(0xFFD8, 512)       # D1TC = 512 bytes
+    out16(0xFFDA, 0xA206)    # D1CON = Mem dst inc, IO src fixed, TC_STOP, UNSYNC, CHG+ST, BYTE
+    read_status_ok()
+
+    # Verify boot signature 0xAA55 at [0x7DFE] and "MS" (0x534D) at [0x7C00]
+    code.extend(bytes([0x81, 0x3E, 0x00, 0x7C, 0x4D, 0x53, 0x75, 0xFE]))
+    code.extend(bytes([0x81, 0x3E, 0xFE, 0x7D, 0x55, 0xAA, 0x75, 0xFE]))
+
+    # 3) Modify [0x7C00] = "OK" (0x4B4F) and SASI Write (0x0A) to LBA=1 via DMA1 (0x1606)
+    code.extend(bytes([0xC7, 0x06, 0x00, 0x7C, 0x4F, 0x4B]))
+    out16(0xFFD0, 0x7C00)  # D1SRCL = 0x7C00 (RAM)
+    out16(0xFFD2, 0x0000)
+    out16(0xFFD4, 0x8130)  # D1DSTL = 0x8130 (IO)
+    out16(0xFFD6, 0x0000)
+    send_cdb(bytes([0x0A, 0x00, 0x00, 0x01, 0x01, 0x00]))
+    wait_status(0x90, 0x10)
+    out16(0xFFD8, 512)
+    out16(0xFFDA, 0x1606)    # D1CON = IO dst fixed, Mem src inc, TC_STOP, UNSYNC, CHG+ST, BYTE
+    read_status_ok()
+
+    code.append(0xF4)  # hlt
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "sasi_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--hd", str(hd_path),
+            "--log-sasi",
+            "--cycles", "50000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "Mounted SASI Hard Disk C:" in res.stdout, res.stdout
+    assert "SASI SD RD drv=C lba=0" in res.stdout, res.stdout
+    assert "SASI SD WR drv=C lba=1" in res.stdout, res.stdout
+    assert "Saved modified SASI Hard Disk C:" in res.stdout, res.stdout
+
+    # Verify persistent write-back on disk at LBA 1
+    saved = hd_path.read_bytes()
+    assert saved[512:516] == b"OKET", f"Unexpected LBA 1 header: {saved[512:516]!r}"
+    assert saved[512 + 510 : 512 + 512] == b"\x55\xAA"
+
+
+

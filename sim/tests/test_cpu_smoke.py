@@ -26,6 +26,7 @@ async def load_rom_and_boot(
     dut.joystick_0.value = 0
     dut.stereo_en.value = 1
     dut.rs232_en.value = 1
+    dut.sasi_en.value = 1
     dut.cart_nvram_en.value = cart_nvram_en
     dut.uart_rxd.value = 1
     dut.uart_cts.value = 0
