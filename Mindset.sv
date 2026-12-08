@@ -188,6 +188,10 @@ mindset_top mindset
 	.rtc            (rtc),
 	.sys_nvram_raddr(5'd0),
 	.sys_nvram_rdata(),
+	.cart_nv_rd_en  (1'b0),
+	.cart_nv_rd_sel (2'd0),
+	.cart_nv_rd_addr(16'd0),
+	.cart_nv_rd_data(),
 
 	.uart_rxd       (UART_RXD),
 	.uart_txd       (UART_TXD),

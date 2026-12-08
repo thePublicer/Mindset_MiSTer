@@ -8,12 +8,12 @@ The Verilator C++ simulator (`Vmindset_top`) and automated verification suite su
 
 | Platform | Verilator Lint (`-Wall`) | Headless & SDL2 Simulator (`Vmindset_top`) | End-to-End Frame, Audio, NVRAM, SASI, RS-232 & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
 | --- | :---: | :---: | :---: | :---: |
-| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
-| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
-| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (8 tests) | Use WSL2\* |
-| **Windows** (WSL2) | Yes | Yes | Yes (8 tests) | Yes (34 tests) |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (9 tests) | Yes (34 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (9 tests) | Yes (34 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (9 tests) | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes (9 tests) | Yes (34 tests) |
 
-*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 8 end-to-end 80186/VDP/GCP/Sound/NVRAM/SASI/RS-232/Cart/SDL2 `pytest` tests.*
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 9 end-to-end 80186/VDP/GCP/Sound/NVRAM/Floppy/SASI/RS-232/Cart/SDL2 `pytest` tests.*
 
 ## Installation & Building
 
@@ -24,7 +24,7 @@ sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 42 tests)
+# Run full verification suite (lint + all 43 tests)
 make -C sim test
 ```
 
@@ -86,10 +86,10 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 - `--power-fail`: Disable battery-backed NVRAM to show the authentic Mindset `Power Fail` System Configuration screen on cold boot
 
 ### Drives & Expansion Modules
-- `--floppy-a <file>` / `--floppy-b <file>`: Mount raw `.IMG`/`.DSK` or ImageDisk `.IMD` floppy images
+- `--floppy-a <file>` / `--floppy-b <file>` / `--floppy-a-ro` / `--floppy-b-ro`: Mount raw `.IMG`/`.DSK` or ImageDisk `.IMD` floppy images; writes to raw `.IMG`/`.DSK` floppies persist on exit unless write-protected (`--floppy-a-ro` / `--floppy-b-ro`), while `.IMD` archives are never overwritten
 - `--hd <file>` / `--hd-ro`: Mount a raw `.HDV`/`.IMG` SASI hard disk image as Drive `C:` (auto-enables Slot 2 SASI; auto-detects 10 MB ST-412 / 20 MB HH-725 / 57 MB; persists writes on exit unless `--hd-ro`)
-- `--cart1 <file>` / `--cart1-lo <lo> --cart1-hi <hi>` / `--cart1-nvram`: Load Left Cart 1 (`0x80000`, up to 64 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0x80000` pure or `0x90000` 4 KB hybrid)
-- `--cart2 <file>` / `--cart2-lo <lo> --cart2-hi <hi>` / `--cart2-nvram`: Load Right Cart 2 (`0xC0000`, up to 32 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0xC0000` pure or `0xD0000` 4 KB hybrid)
+- `--cart1 <file>` / `--cart1-lo <lo> --cart1-hi <hi>` / `--cart1-nvram` / `--cart1-nvram-file <file>`: Load Left Cart 1 (`0x80000`, up to 64 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0x80000` 64 KB pure or `0x90000` 4 KB hybrid; `--cart1-nvram-file` auto-enables NVRAM and loads/saves it on disk)
+- `--cart2 <file>` / `--cart2-lo <lo> --cart2-hi <hi>` / `--cart2-nvram` / `--cart2-nvram-file <file>`: Load Right Cart 2 (`0xC0000`, up to 32 KB flat or split even/odd EPROMs) and/or enable writable NVRAM (`0xC0000` 32 KB pure or `0xD0000` 4 KB hybrid; `--cart2-nvram-file` auto-enables NVRAM and loads/saves it on disk)
 - `--stereo` / `--rs232` / `--sasi` *(all disabled by default)*: Enable optional Slot 0 Stereo Sound, Slot 1 RS-232 Serial, or Slot 2 SASI Hard Disk modules (`--no-stereo`, `--no-rs232`, `--no-sasi` explicitly force them off; `--rs232-loopback`/`--rs232-tcp` auto-enable RS-232 and `--hd` auto-enables SASI)
 - `--rs232-loopback`: Auto-enable Slot 1 RS-232 and wire external loopback (`TXD→RXD`, `RTS→CTS`, `DTR→DSR`)
 - `--rs232-tcp <port>` / `--rs232-baud <rate>`: Auto-enable Slot 1 RS-232 and bridge UART to a local TCP server (`127.0.0.1:<port>`, 8N1, default `9600` baud)
@@ -127,7 +127,7 @@ make -C sim lint
 # Build Verilator C++ simulator
 make -C sim sim
 
-# Run full verification suite (lint + 34 cocotb unit/system tests + 8 pytest tests)
+# Run full verification suite (lint + 34 cocotb unit/system tests + 9 pytest tests)
 make -C sim test
 ```
 

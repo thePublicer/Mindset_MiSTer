@@ -235,9 +235,27 @@ async def test_sasi_multi_sector_read_write_and_errors(dut):
     assert sense[0] == 0x21 and sense[3] == 20
     assert await read_status_msg(dut) == (0x00, 0x00)
 
-    # Remount Read-Only -> Write returns Status 0x02 + Sense 0x03
+    # Check Track Format (0x05) on valid LBA=4 -> GOOD
+    await send_cdb(dut, bytes([0x05, 0x00, 0x00, 0x04, 0x00, 0x00]))
+    assert await read_status_msg(dut) == (0x00, 0x00)
+
+    # Assign Alternate Track (0x0E, Xebec 104683D) -> 3-byte Data-Out then GOOD
+    await send_cdb(dut, bytes([0x0E, 0x00, 0x00, 0x04, 0x00, 0x00]))
+    assert (await wait_req(dut) & 0x90) == 0x10
+    for b in (0x00, 0x00, 0x08):
+        await host_write(dut, 3, b)
+    assert await read_status_msg(dut) == (0x00, 0x00)
+
+    # Remount Read-Only -> Write (0x0A) and Assign Alternate Track (0x0E) return Sense 0x03
     await mount_hd(dut, len(disk), readonly=True)
     await send_cdb(dut, bytes([0x0A, 0x00, 0x00, 0x00, 0x01, 0x00]))
+    assert await read_status_msg(dut) == (0x02, 0x00)
+    await send_cdb(dut, bytes([0x03, 0x00, 0, 0, 0, 0]))
+    sense = [await host_read(dut, 3) for _ in range(4)]
+    assert sense[0] == 0x03
+    assert await read_status_msg(dut) == (0x00, 0x00)
+
+    await send_cdb(dut, bytes([0x0E, 0x00, 0x00, 0x04, 0x00, 0x00]))
     assert await read_status_msg(dut) == (0x02, 0x00)
     await send_cdb(dut, bytes([0x03, 0x00, 0, 0, 0, 0]))
     sense = [await host_read(dut, 3) for _ in range(4)]

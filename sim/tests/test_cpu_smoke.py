@@ -34,6 +34,9 @@ async def load_rom_and_boot(
     dut.sys_nvram_en.value = sys_nvram_en
     dut.rtc.value = rtc
     dut.sys_nvram_raddr.value = 0
+    dut.cart_nv_rd_en.value = 0
+    dut.cart_nv_rd_sel.value = 0
+    dut.cart_nv_rd_addr.value = 0
     dut.uart_rxd.value = 1
     dut.uart_cts.value = 0
     dut.uart_dsr.value = 0

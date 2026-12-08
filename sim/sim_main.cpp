@@ -441,12 +441,14 @@ int main(int argc, char **argv) {
     std::string snd_rom_path;
     std::string kbd_rom_path;
     std::string floppy_path[2];
+    bool floppy_readonly[2] = {false, false};
     std::string hd_path;
     bool hd_readonly = false;
     std::string cart_path[2];
     std::string cart_lo_path[2];
     std::string cart_hi_path[2];
     bool cart_nvram_en[2] = {false, false};
+    std::string cart_nvram_path[2];
     std::string nvram_path;
     bool sys_nvram_en = true;
     bool boot_to_setup = false;
@@ -526,8 +528,12 @@ int main(int argc, char **argv) {
             sys_nvram_en = false;
         } else if (arg == "--floppy-a") {
             if (!take_val(floppy_path[0])) return 1;
+        } else if (arg == "--floppy-a-ro") {
+            floppy_readonly[0] = true;
         } else if (arg == "--floppy-b") {
             if (!take_val(floppy_path[1])) return 1;
+        } else if (arg == "--floppy-b-ro") {
+            floppy_readonly[1] = true;
         } else if (arg == "--hd" || arg == "--hdd") {
             if (!take_val(hd_path)) return 1;
             if (!no_sasi_explicit) sasi_en = true;
@@ -547,6 +553,9 @@ int main(int argc, char **argv) {
             if (!take_val(cart_hi_path[0])) return 1;
         } else if (arg == "--cart1-nvram") {
             cart_nvram_en[0] = true;
+        } else if (arg == "--cart1-nvram-file") {
+            if (!take_val(cart_nvram_path[0])) return 1;
+            cart_nvram_en[0] = true;
         } else if (arg == "--cart2") {
             if (!take_val(cart_path[1])) return 1;
         } else if (arg == "--cart2-lo") {
@@ -554,6 +563,9 @@ int main(int argc, char **argv) {
         } else if (arg == "--cart2-hi") {
             if (!take_val(cart_hi_path[1])) return 1;
         } else if (arg == "--cart2-nvram") {
+            cart_nvram_en[1] = true;
+        } else if (arg == "--cart2-nvram-file") {
+            if (!take_val(cart_nvram_path[1])) return 1;
             cart_nvram_en[1] = true;
         } else if (arg == "--stereo") {
             stereo_en = true;
@@ -632,10 +644,10 @@ int main(int argc, char **argv) {
             std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
                       << "                    [--nvram <sys.nvram>] [--setup | --sys-config] [--power-fail]\n"
-                      << "                    [--floppy-a <img.dsk>] [--floppy-b <img.dsk>]\n"
+                      << "                    [--floppy-a <img.dsk> [--floppy-a-ro]] [--floppy-b <img.dsk> [--floppy-b-ro]]\n"
                       << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
-                      << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram]\n"
-                      << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram]\n"
+                      << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram | --cart1-nvram-file <f>]\n"
+                      << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram | --cart2-nvram-file <f>]\n"
                       << "                    [--rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>] | --no-rs232]\n"
                       << "                    [--stereo | --no-stereo] [--composite [--ntsc-hue <deg>]]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
@@ -684,7 +696,10 @@ int main(int argc, char **argv) {
     // Build BIOS, MCU ROM, cartridge, floppy, and hard disk images
     std::vector<uint8_t> bios_data, sys_rom_data, snd_rom_data, kbd_rom_data;
     std::vector<uint8_t> cart_data[2];
+    std::vector<uint8_t> cart_nvram_data[2];
     std::vector<uint8_t> floppy_data[2];
+    bool floppy_dirty[2] = {false, false};
+    bool floppy_was_imd[2] = {false, false};
     std::vector<uint8_t> hd_data;
     bool hd_dirty = false;
     if (!bios_path.empty()) {
@@ -747,22 +762,48 @@ int main(int argc, char **argv) {
             std::printf("Enabled Cart %d (%s): %zu KB NVRAM\n",
                         c + 1, (c == 0) ? "0x80000" : "0xC0000", slot_max / static_cast<size_t>(1024));
         }
+        if (!cart_nvram_path[c].empty()) {
+            const size_t nv_max = cart_data[c].empty() ? slot_max : static_cast<size_t>(4096);
+            std::ifstream cnv(cart_nvram_path[c], std::ios::binary | std::ios::ate);
+            if (cnv) {
+                std::streamsize sz = cnv.tellg();
+                cnv.seekg(0, std::ios::beg);
+                size_t to_read = std::min(static_cast<size_t>(std::max<std::streamsize>(0, sz)), nv_max);
+                if (to_read > 0) {
+                    cart_nvram_data[c].resize(to_read);
+                    if (cnv.read(reinterpret_cast<char *>(cart_nvram_data[c].data()),
+                                 static_cast<std::streamsize>(to_read))) {
+                        std::printf("Loaded Cart %d %s NVRAM: %s (%zu bytes)\n",
+                                    c + 1, cart_data[c].empty() ? "pure" : "hybrid",
+                                    cart_nvram_path[c].c_str(), to_read);
+                    } else {
+                        cart_nvram_data[c].clear();
+                    }
+                }
+            } else {
+                std::printf("Cart %d %s NVRAM: %s not found; starting blank (will save %zu bytes on exit)\n",
+                            c + 1, cart_data[c].empty() ? "pure" : "hybrid",
+                            cart_nvram_path[c].c_str(), nv_max);
+            }
+        }
     }
     for (int d = 0; d < 2; ++d) {
         if (!floppy_path[d].empty()) {
             std::vector<uint8_t> raw_in;
             if (!read_file(floppy_path[d], raw_in)) return 1;
             bool was_imd = decode_imd_to_raw(raw_in, floppy_data[d]);
+            floppy_was_imd[d] = was_imd;
             bool was_imdu_chess = false;
             if (!was_imd) {
                 floppy_data[d] = std::move(raw_in);
                 was_imdu_chess = normalize_imdu_chess_img(floppy_data[d]);
             }
-            std::printf("Mounted Floppy %c: %s (%zu bytes%s%s, %s)\n",
+            std::printf("Mounted Floppy %c: %s (%zu bytes%s%s, %s%s)\n",
                         'A' + d, floppy_path[d].c_str(), floppy_data[d].size(),
                         was_imd ? " decoded from IMD" : "",
                         was_imdu_chess ? " normalized IMDU-sorted Chess 7.0 Track 0" : "",
-                        describe_floppy_geom(floppy_data[d].size()));
+                        describe_floppy_geom(floppy_data[d].size()),
+                        floppy_readonly[d] ? ", read-only" : "");
         }
     }
     if (!hd_path.empty()) {
@@ -869,6 +910,9 @@ int main(int argc, char **argv) {
     top.cart_nvram_en = (cart_nvram_en[0] ? 1 : 0) | (cart_nvram_en[1] ? 2 : 0);
     top.sys_nvram_en = sys_nvram_en ? 1 : 0;
     top.sys_nvram_raddr = 0;
+    top.cart_nv_rd_en = 0;
+    top.cart_nv_rd_sel = 0;
+    top.cart_nv_rd_addr = 0;
     if (sys_nvram_en) {
         uint32_t rw0 = 0, rw1 = 0, rw2 = 0;
         fill_host_rtc(rw0, rw1, rw2, false);
@@ -895,12 +939,12 @@ int main(int argc, char **argv) {
     top.tmrin = 0;
     for (int i = 0; i < 8; ++i) tick();
 
-    auto load_rom = [&](uint8_t idx, const std::vector<uint8_t> &data) {
+    auto load_rom_at = [&](uint8_t idx, uint32_t base_addr, const std::vector<uint8_t> &data) {
         if (data.empty()) return;
         top.ioctl_download = 1;
         top.ioctl_index = idx;
         for (size_t addr = 0; addr < data.size(); ++addr) {
-            top.ioctl_addr = static_cast<uint32_t>(addr);
+            top.ioctl_addr = base_addr + static_cast<uint32_t>(addr);
             top.ioctl_dout = data[addr];
             top.ioctl_wr = 1;
             tick();
@@ -909,11 +953,14 @@ int main(int argc, char **argv) {
         top.ioctl_download = 0;
         tick();
     };
+    auto load_rom = [&](uint8_t idx, const std::vector<uint8_t> &data) {
+        load_rom_at(idx, 0U, data);
+    };
 
     auto mount_floppies = [&]() {
         for (int d = 0; d < 2; ++d) {
             top.img_size = static_cast<uint64_t>(floppy_data[d].size());
-            top.img_readonly = 0;
+            top.img_readonly = floppy_readonly[d] ? 1 : 0;
             top.img_mounted = (1U << d);
             tick();
             top.img_mounted = 0;
@@ -929,7 +976,7 @@ int main(int argc, char **argv) {
         }
     };
 
-    // Load ROMs and optional System NVRAM via ioctl_download while in reset
+    // Load ROMs and optional System/Cartridge NVRAM via ioctl_download while in reset
     load_rom(0, bios_data);
     load_rom(1, sys_rom_data);
     load_rom(2, snd_rom_data);
@@ -937,6 +984,17 @@ int main(int argc, char **argv) {
     load_rom(4, cart_data[0]);
     load_rom(5, cart_data[1]);
     load_rom(6, nvram_data);
+    for (int c = 0; c < 2; ++c) {
+        if (!cart_nvram_data[c].empty()) {
+            if (cart_data[c].empty()) {
+                // Pure NVRAM (64 KB Cart 1 / 32 KB Cart 2) via indices 7 / 8
+                load_rom_at(static_cast<uint8_t>(7 + c), 0U, cart_nvram_data[c]);
+            } else {
+                // Hybrid 4 KB NVRAM at +0x10000 on indices 4 / 5
+                load_rom_at(static_cast<uint8_t>(4 + c), 0x10000U, cart_nvram_data[c]);
+            }
+        }
+    }
 
     // Release reset and mount any floppy images
     top.reset = 0;
@@ -1074,6 +1132,9 @@ int main(int argc, char **argv) {
                     sdl.swap_floppies_requested = false;
                     std::swap(floppy_data[0], floppy_data[1]);
                     std::swap(floppy_path[0], floppy_path[1]);
+                    std::swap(floppy_readonly[0], floppy_readonly[1]);
+                    std::swap(floppy_dirty[0], floppy_dirty[1]);
+                    std::swap(floppy_was_imd[0], floppy_was_imd[1]);
                     mount_floppies();
                     std::printf("Swapped Floppy A <-> B:\n  Floppy A: %s (%zu bytes)\n  Floppy B: %s (%zu bytes)\n",
                                 floppy_path[0].empty() ? "<empty>" : floppy_path[0].c_str(), floppy_data[0].size(),
@@ -1165,7 +1226,10 @@ int main(int argc, char **argv) {
                                     : ((sd_active_drv == 1) ? top.sd_buff_din1 : top.sd_buff_din2);
                         if (base + sd_byte_pos < img.size()) {
                             img[base + sd_byte_pos] = val;
-                            if (sd_active_drv == 2) hd_dirty = true;
+                            if (sd_active_drv < 2)
+                                floppy_dirty[sd_active_drv] = true;
+                            else
+                                hd_dirty = true;
                         }
                         sd_byte_pos++;
                         sd_wr_phase = 0;
@@ -1281,12 +1345,34 @@ int main(int argc, char **argv) {
         }
     }
 
+    const int final_halted = static_cast<int>(top.dbg_cpu_halted);
+
 #ifdef USE_SDL2
     if (gui_mode) {
         sdl.flush_audio();
         sdl.shutdown();
     }
 #endif
+
+    for (int d = 0; d < 2; ++d) {
+        if (floppy_dirty[d] && !floppy_readonly[d] && !floppy_path[d].empty()) {
+            if (floppy_was_imd[d]) {
+                std::printf("Note: Floppy %c was decoded from ImageDisk .IMD (%s); skipping write-back to preserve .IMD archive.\n",
+                            'A' + d, floppy_path[d].c_str());
+            } else {
+                std::ofstream flf(floppy_path[d], std::ios::binary | std::ios::trunc);
+                if (flf) {
+                    flf.write(reinterpret_cast<const char *>(floppy_data[d].data()),
+                              static_cast<std::streamsize>(floppy_data[d].size()));
+                    std::printf("Saved modified Floppy %c: %s (%zu bytes)\n",
+                                'A' + d, floppy_path[d].c_str(), floppy_data[d].size());
+                } else {
+                    std::cerr << "Warning: failed to write back modified Floppy "
+                              << static_cast<char>('A' + d) << " image: " << floppy_path[d] << "\n";
+                }
+            }
+        }
+    }
 
     if (hd_dirty && !hd_readonly && !hd_path.empty()) {
         std::ofstream hdf(hd_path, std::ios::binary | std::ios::trunc);
@@ -1315,6 +1401,36 @@ int main(int argc, char **argv) {
         } else {
             std::cerr << "Warning: failed to write System NVRAM file: " << nvram_path << "\n";
         }
+    }
+
+    if (!cart_nvram_path[0].empty() || !cart_nvram_path[1].empty()) {
+        top.reset = 1;
+        top.cart_nv_rd_en = 1;
+        for (int c = 0; c < 2; ++c) {
+            if (cart_nvram_path[c].empty()) continue;
+            const bool is_hybrid = !cart_data[c].empty();
+            const size_t nv_sz = is_hybrid ? 4096ULL : ((c == 0) ? 65536ULL : 32768ULL);
+            const uint8_t sel = static_cast<uint8_t>((c * 2) + (is_hybrid ? 1 : 0));
+            top.cart_nv_rd_sel = sel;
+            std::vector<uint8_t> out(nv_sz);
+            for (size_t addr = 0; addr < nv_sz; ++addr) {
+                top.cart_nv_rd_addr = static_cast<uint16_t>(addr);
+                tick();
+                out[addr] = top.cart_nv_rd_data;
+            }
+            std::ofstream cnv(cart_nvram_path[c], std::ios::binary | std::ios::trunc);
+            if (cnv) {
+                cnv.write(reinterpret_cast<const char *>(out.data()),
+                          static_cast<std::streamsize>(out.size()));
+                std::printf("Saved Cart %d %s NVRAM: %s (%zu bytes)\n",
+                            c + 1, is_hybrid ? "hybrid" : "pure",
+                            cart_nvram_path[c].c_str(), out.size());
+            } else {
+                std::cerr << "Warning: failed to write Cart " << (c + 1)
+                          << " NVRAM file: " << cart_nvram_path[c] << "\n";
+            }
+        }
+        top.cart_nv_rd_en = 0;
     }
 
     if (!screenshot_path.empty()) {
@@ -1349,6 +1465,6 @@ int main(int argc, char **argv) {
 #endif
 
     std::printf("Simulation finished: %llu cycles, %d frames, halted=%d\n",
-                static_cast<unsigned long long>(cycles), frames_done, (int)top.dbg_cpu_halted);
+                static_cast<unsigned long long>(cycles), frames_done, final_halted);
     return 0;
 }

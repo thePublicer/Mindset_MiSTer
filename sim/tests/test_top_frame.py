@@ -805,5 +805,146 @@ def test_verilator_sys_nvram_and_power_fail(tmp_path):
     assert "IO WR [9072] = 0001" in res3.stdout, res3.stdout
 
 
+def test_verilator_floppy_writeback_and_cart_nvram_files(tmp_path):
+    """Verify --cart1-nvram-file (4 KB hybrid), --cart2-nvram-file (32 KB pure),
+    Floppy A write-back persistence, and --floppy-a-ro write-protect enforcement."""
+    # Build Cart 1 ROM ("AD") + 360 KB blank Floppy A image
+    cart1_rom = tmp_path / "cart1.rom"
+    cart1_rom.write_bytes(bytes([0x41, 0x44, 0x10, 0x00]) + bytes(16380))
+    cart1_nv = tmp_path / "cart1_hyb.nvram"
+    cart2_nv = tmp_path / "cart2_pure.nvram"
+    floppy_img = tmp_path / "disk_a.img"
+    floppy_img.write_bytes(bytes(368640))
+
+    # Assemble 32 KB BIOS that:
+    # 1) Reads initial Cart1 hybrid NVRAM [9000:0000] -> port 0x9080, writes 0xCAFE to [9000:0000]
+    # 2) Reads initial Cart2 pure NVRAM [C000:0000]   -> port 0x9082, writes 0xBEEF to [C000:0000]
+    # 3) Uses i8272A FDC + DMA1 to write a 512-byte sector ("FLOP") to Floppy A C=0,H=0,R=1,
+    #    outputs ST1 to port 0x9084, and halts.
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray([
+        0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x10,  # xor ax,ax; ds=ss=0; sp=0x1000
+    ])
+
+    def out16(port: int, val: int):
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB8]) + struct.pack("<H", val))
+        code.append(0xEF)
+
+    def fdc_wr(val: int):
+        w = len(code)
+        code.extend(bytes([0xBA, 0x60, 0x80, 0xEC, 0x24, 0xC0, 0x3C, 0x80]))  # MSR: RQM=1, DIO=0
+        code.extend(bytes([0x75, (w - (len(code) + 2)) & 0xFF]))
+        code.extend(bytes([0xBA, 0x62, 0x80, 0xB0, val & 0xFF, 0xEE]))
+
+    def fdc_rd_al():
+        w = len(code)
+        code.extend(bytes([0xBA, 0x60, 0x80, 0xEC, 0x24, 0xC0, 0x3C, 0xC0]))  # MSR: RQM=1, DIO=1
+        code.extend(bytes([0x75, (w - (len(code) + 2)) & 0xFF]))
+        code.extend(bytes([0xBA, 0x62, 0x80, 0xEC]))
+
+    # 1) Cart 1 hybrid 4 KB NVRAM (0x9000:0000)
+    code += bytes([
+        0xB8, 0x00, 0x90, 0x8E, 0xC0,              # mov es, 0x9000
+        0x26, 0xA1, 0x00, 0x00,                    # mov ax, es:[0]
+        0xBA, 0x80, 0x90, 0xEF,                    # out 0x9080, ax
+        0x26, 0xC7, 0x06, 0x00, 0x00, 0xFE, 0xCA,  # mov word es:[0], 0xCAFE
+    ])
+    # 2) Cart 2 pure 32 KB NVRAM (0xC000:0000)
+    code += bytes([
+        0xB8, 0x00, 0xC0, 0x8E, 0xC0,              # mov es, 0xC000
+        0x26, 0xA1, 0x00, 0x00,                    # mov ax, es:[0]
+        0xBA, 0x82, 0x90, 0xEF,                    # out 0x9082, ax
+        0x26, 0xC7, 0x06, 0x00, 0x00, 0xEF, 0xBE,  # mov word es:[0], 0xBEEF
+    ])
+    # 3) Prepare 512-byte buffer at 0000:2000 starting with "FLOP"
+    code += bytes([
+        0xC7, 0x06, 0x00, 0x20, 0x46, 0x4C,        # "FL"
+        0xC7, 0x06, 0x02, 0x20, 0x4F, 0x50,        # "OP"
+    ])
+    # Select Floppy A Motor ON (0x8050 = 0x02) & set FDC DMA TC = 511 (0x8058)
+    out16(0x8050, 0x0002)
+    out16(0x8058, 511)
+    # Program 80186 DMA1: Mem src 0000:2000 -> IO dst 0x8054 (FDC DMA), 512 bytes, DST-synced
+    out16(0xFFD0, 0x2000)  # D1SRCL
+    out16(0xFFD2, 0x0000)  # D1SRCH
+    out16(0xFFD4, 0x8054)  # D1DSTL (FDC DMA Data)
+    out16(0xFFD6, 0x0000)  # D1DSTH
+    out16(0xFFD8, 512)     # D1TC
+    out16(0xFFDA, 0x1686)  # MEM_SRC inc, IO_DST fixed, TC_STOP, DST_SYNC(10), CHG+ST, BYTE
+    # Send i8272A WRITE DATA (0x45, MFM): drv=0, C=0, H=0, R=1, N=2, EOT=1, GPL=0x2A, DTL=0xFF
+    for b in (0x45, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x2A, 0xFF):
+        fdc_wr(b)
+    # Read 7 result bytes: ST0, ST1 (save in BL), ST2, C, H, R, N
+    fdc_rd_al()                          # ST0
+    fdc_rd_al()                          # ST1
+    code += bytes([0x88, 0xC3])          # mov bl, al
+    for _ in range(5):
+        fdc_rd_al()
+    code += bytes([0x30, 0xE4, 0x88, 0xD8, 0xBA, 0x84, 0x90, 0xEF])  # out 0x9084, ST1
+    code.append(0xF4)                    # hlt
+
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "persist_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+
+    # Run 1: fresh Cart NVRAM files + writable Floppy A -> creates NVRAM files and persists sector 0
+    res1 = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--cart1", str(cart1_rom),
+            "--cart1-nvram-file", str(cart1_nv),
+            "--cart2-nvram-file", str(cart2_nv),
+            "--floppy-a", str(floppy_img),
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "80000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res1.stdout, res1.stdout
+    assert "IO WR [9080] = 0000" in res1.stdout, res1.stdout  # blank initial Cart 1 hybrid NVRAM
+    assert "IO WR [9082] = 0000" in res1.stdout, res1.stdout  # blank initial Cart 2 pure NVRAM
+    assert "IO WR [9084] = 0000" in res1.stdout, res1.stdout  # FDC ST1 == 0x00 (success)
+    assert "Saved modified Floppy A:" in res1.stdout, res1.stdout
+    assert "Saved Cart 1 hybrid NVRAM:" in res1.stdout, res1.stdout
+    assert "Saved Cart 2 pure NVRAM:" in res1.stdout, res1.stdout
+
+    assert len(cart1_nv.read_bytes()) == 4096 and cart1_nv.read_bytes()[:2] == b"\xFE\xCA"
+    assert len(cart2_nv.read_bytes()) == 32768 and cart2_nv.read_bytes()[:2] == b"\xEF\xBE"
+    assert floppy_img.read_bytes()[:4] == b"FLOP"
+
+    # Run 2: reload saved Cart 1/2 NVRAM files + mount Floppy A with --floppy-a-ro (Write-Protected!)
+    floppy_img.write_bytes(b"ORIG" + bytes(368640 - 4))
+    res2 = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--cart1", str(cart1_rom),
+            "--cart1-nvram-file", str(cart1_nv),
+            "--cart2-nvram-file", str(cart2_nv),
+            "--floppy-a", str(floppy_img),
+            "--floppy-a-ro",
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "80000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res2.stdout, res2.stdout
+    assert "IO WR [9080] = CAFE" in res2.stdout, res2.stdout  # reloaded Cart 1 hybrid NVRAM!
+    assert "IO WR [9082] = BEEF" in res2.stdout, res2.stdout  # reloaded Cart 2 pure NVRAM!
+    assert "IO WR [9084] = 0002" in res2.stdout, res2.stdout  # FDC ST1 bit 1 (Not Writable)!
+    assert "Saved modified Floppy A:" not in res2.stdout, res2.stdout
+    assert floppy_img.read_bytes()[:4] == b"ORIG"
+
+
+
 
 

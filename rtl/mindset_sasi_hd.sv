@@ -124,6 +124,7 @@ module mindset_sasi_hd (
     logic [9:0]  buf_idx;        // 0..515 (512 normal, 516 long)
     logic        is_long;
     logic        is_buf_op;
+    logic        is_alt_track;
     logic        sd_ack_seen;
 
     logic [7:0]  status_byte;
@@ -280,10 +281,11 @@ module mindset_sasi_hd (
             cur_lun     <= 3'd0;
             cur_lba     <= 21'd0;
             rem_blks    <= 9'd0;
-            buf_idx     <= 10'd0;
-            is_long     <= 1'b0;
-            is_buf_op   <= 1'b0;
-            sd_ack_seen <= 1'b0;
+            buf_idx      <= 10'd0;
+            is_long      <= 1'b0;
+            is_buf_op    <= 1'b0;
+            is_alt_track <= 1'b0;
+            sd_ack_seen  <= 1'b0;
             status_byte <= 8'h00;
             sense_err   <= 8'h00;
             sense_lun   <= 3'd0;
@@ -332,12 +334,13 @@ module mindset_sasi_hd (
                     end
 
                     PH_EXEC: begin
-                        cur_lun   <= cmd_lun;
-                        cur_lba   <= cmd_lba;
-                        rem_blks  <= cmd_cnt;
-                        buf_idx   <= 10'd0;
-                        is_long   <= 1'b0;
-                        is_buf_op <= 1'b0;
+                        cur_lun      <= cmd_lun;
+                        cur_lba      <= cmd_lba;
+                        rem_blks     <= cmd_cnt;
+                        buf_idx      <= 10'd0;
+                        is_long      <= 1'b0;
+                        is_buf_op    <= 1'b0;
+                        is_alt_track <= 1'b0;
 
                         case (cmd_op)
                             8'h00, // Test Drive Ready
@@ -376,6 +379,25 @@ module mindset_sasi_hd (
                                 state <= PH_INIT_OUT;
                             end
 
+                            8'h0E: begin // Assign Alternate Track (3 param bytes, Xebec 104683D)
+                                if (cmd_lun != 3'd0) begin
+                                    status_byte <= 8'h02;
+                                    sense_err   <= 8'h04;
+                                    sense_lun   <= cmd_lun;
+                                    sense_lba   <= 21'd0;
+                                    state       <= PH_STATUS;
+                                end else if (hd_readonly) begin
+                                    status_byte <= 8'h02;
+                                    sense_err   <= 8'h03; // Write Fault
+                                    sense_lun   <= cmd_lun;
+                                    sense_lba   <= cmd_lba;
+                                    state       <= PH_STATUS;
+                                end else begin
+                                    is_alt_track <= 1'b1;
+                                    state        <= PH_INIT_OUT;
+                                end
+                            end
+
                             8'h04, // Format Drive
                             8'h06, // Format Track
                             8'h07: // Format Bad Track
@@ -397,7 +419,9 @@ module mindset_sasi_hd (
                                 state <= PH_STATUS;
                             end
 
-                            8'h0B: begin // Seek
+                            8'h05, // Check Track Format
+                            8'h0B: // Seek
+                            begin
                                 if (cmd_lun != 3'd0) begin
                                     status_byte <= 8'h02;
                                     sense_err   <= 8'h04;
@@ -595,7 +619,7 @@ module mindset_sasi_hd (
 
                     PH_INIT_OUT: begin
                         if (norm_wr && (reg_sel == 2'd3)) begin
-                            if (buf_idx == 10'd7) begin
+                            if (buf_idx == (is_alt_track ? 10'd2 : 10'd7)) begin
                                 buf_idx <= 10'd0;
                                 if (cur_lun != 3'd0) begin
                                     status_byte <= 8'h02;

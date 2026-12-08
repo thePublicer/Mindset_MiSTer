@@ -16,7 +16,7 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
 
 ## Project Status
 
-**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, SASI hard disk, ROM/NVRAM cartridges, battery-backed System NVRAM/RTC, RS-232 TCP/loopback serial, keyboard, mouse, and joystick), with **42 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
+**Current stage:** Core RTL is feature-complete and **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, SASI hard disk, ROM/NVRAM cartridges, battery-backed System NVRAM/RTC, RS-232 TCP/loopback serial, keyboard, mouse, and joystick), with **43 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
 
 | Area | Status | Notes |
 | --- | :---: | --- |
@@ -24,12 +24,12 @@ MiSTer FPGA port of the **1984 Mindset Personal Computer** (Intel 80186 + custom
 | **VDP & GCP Graphics Blitter** | Verified (Sim) | All native 200/400-line & IBM-interleaved modes, 16×9-bit palette, bit-shifted ROP blitter (incl. unaligned preload blits), optional NTSC composite preview |
 | **Sound (`i8042` + Stereo Module)** | Verified (Sim) | Exact `12.000 MHz` Sound MCU clock, 4-voice TDM synthesis, multiplier-free 4-pole analog reconstruction LPF (`375 kHz`) |
 | **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`, battery-backed 32-byte NVRAM + live BCD RTC auto-boot) & Keyboard `i8749` (`6.000 MHz`); full PS/2 keyboard, mouse & joystick |
-| **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` (incl. Vyper, Odesta Chess 7.0 & GW-BASIC copy-protection) + direct `.IMD` decoding |
-| **SASI Hard Disk (Xebec S1410)** | Verified (Sim) | Slot 2 (`0x8100–0x813F`, ID `0xEF`) on MiSTer `VD2` (`C:`): auto-detects 10 MB ST-412, 20 MB HH-725 & 57 MB drives; DMA1 R/W + persistent write-back |
-| **Front Cartridge Slots (Cart 1 & 2)** | Verified (Sim) | Left (`0x80000`, 64 KB) & Right (`0xC0000`, 32 KB) ROM / pure NVRAM + 4 KB hybrid NVRAM (`0x90000`/`0xD0000`), incl. Mindset Hard Disk BIOS v1.02 |
+| **Floppy Controller (`i8272A`)** | Verified (Sim) | Dual virtual drives (`A:`/`B:`), 160 KB–1.44 MB raw `.IMG`/`.DSK` with persistent write-back (incl. Vyper, Odesta Chess 7.0 & GW-BASIC copy-protection) + `.IMD` decoding |
+| **SASI Hard Disk (Xebec S1410A)** | Verified (Sim) | Slot 2 (`0x8100–0x813F`, ID `0xEF`) on MiSTer `VD2` (`C:`): full Xebec `104683D` command set, auto-detects 10 MB ST-412, 20 MB HH-725 & 57 MB drives; DMA1 R/W + write-back |
+| **Front Cartridge Slots (Cart 1 & 2)** | Verified (Sim) | Left (`0x80000`, 64 KB) & Right (`0xC0000`, 32 KB) ROM / persistent pure NVRAM + 4 KB hybrid NVRAM (`0x90000`/`0xD0000`), incl. Mindset Hard Disk BIOS v1.02 |
 | **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC trap (`0x0000–0x7FFF`), Slot 1 INS8250 RS-232 wired to 80186 `INT0`, plus simulator TCP (`--rs232-tcp`) & loopback (`--rs232-loopback`) bridge |
 | **Software Tested (Sim)** | Working | Mindset v1.7 BIOS POST & Setup, **Hard Disk BIOS v1.02** (`C:` boot), **MS-DOS**, **Mindset GW-BASIC**, **Vyper**, and **Odesta Chess 7.0** |
-| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **34 `cocotb`** unit/system tests + **8 `pytest`** end-to-end tests on Linux, macOS & Windows |
+| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **34 `cocotb`** unit/system tests + **9 `pytest`** end-to-end tests on Linux, macOS & Windows |
 | **DE10-Nano MiSTer Build** | Pending | Quartus Prime 17.0.2 `.rbf` compilation, timing closure, and physical MiSTer FPGA hardware testing |
 
 ## Quick Start
