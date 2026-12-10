@@ -61,6 +61,7 @@ make -C sim clean && make -C sim sim TRACE=0
 | [**Hardware Architecture**](docs/ARCHITECTURE.md) | 80186 CPU & PCB, VDP & GCP blitter, `i8042`/`i8749` MCUs, storage/expansion slots, clocks, and DE10-Nano on-chip BRAM memory map |
 | [**ROMs, MiSTer OSD & Storage**](docs/ROM_AND_STORAGE.md) | `boot.rom` assembly & CRC32s, MiSTer OSD options, SASI Hard Disk (`C:`) image creation & `FDISK`/`HFORMAT` guide, and battery-backed System NVRAM/RTC |
 | [**Simulator, Controls & Testing**](docs/SIMULATOR.md) | Linux/macOS/Windows setup, interactive SDL2 GUI, System Config access (`F11` / `Alt+F11` / `Ctrl+Shift+B` / `--setup`), full CLI reference, hotkeys, and automated test suite |
+| [**Project TODO & Roadmap**](docs/todo.md) | Planned features & verification checklist (Mindset 2 BIOS compatibility, standalone `C:` boot, DE10-Nano Quartus build, MiSTer SD NVRAM, software testing) |
 
 ## Quartus Build (DE10-Nano)
 
