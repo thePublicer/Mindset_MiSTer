@@ -28,10 +28,10 @@ pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.03
 make -C sim test
 ```
 
-### macOS (Apple Silicon & Intel via Homebrew)
+### macOS (Apple Silicon & Intel via Homebrew + `pyenv` Python 3.14)
 
 ```bash
-./sim/setup_macos.sh
+./sim/setup_macos.sh    # installs Verilator/SDL2/pyenv, sets local Python 3.14, creates .venv
 source .venv/bin/activate
 make -C sim test
 ```
