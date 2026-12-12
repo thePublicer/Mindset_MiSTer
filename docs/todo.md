@@ -45,5 +45,6 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 
 - [ ] **Automated standalone `C:` boot regression test**
   - Add a fast headless verification test booting a minimal MBR/VBR directly from SASI `C:` with no floppy mounted.
-- [ ] **SDL2 GUI quality-of-life**
-  - Consider runtime floppy/cartridge image switching or OSD status notifications for floppy write-back and NVRAM saves.
+- [x] **SDL2 GUI quality-of-life (Dear ImGui overlay)**
+  - Added Dear ImGui (`SDL_Renderer2`) menu bar, live front-panel LEDs, runtime Floppy `A:`/`B:` mount/eject/swap, live video/NTSC/audio/debug-log controls, and status toasts (`Ctrl+Shift+O`).
+  - Optional future polish: native OS file picker dialog and runtime Cart 1/2 image switching.

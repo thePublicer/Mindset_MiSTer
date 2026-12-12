@@ -19,6 +19,10 @@
 #include <string>
 #include <vector>
 
+#ifdef USE_IMGUI
+#include "imgui_overlay.hpp"
+#endif
+
 namespace mindset_sdl {
 
 struct KeyEvent {
@@ -151,15 +155,32 @@ public:
     bool screenshot_requested = false;
     bool composite_toggle_requested = false;
     bool swap_floppies_requested = false;
+    bool pause_toggle_requested = false;
+    bool overlay_toggle_requested = false;
     bool audio_muted = false;
 
     void inject_ps2_key(uint16_t code9, bool pressed) {
         key_queue_.push_back({code9, pressed});
     }
 
+    bool is_fullscreen() const { return fullscreen_; }
+    bool is_mouse_grabbed() const { return mouse_grabbed_; }
+    bool has_audio() const { return audio_dev_ != 0; }
+    int  audio_rate() const { return audio_rate_; }
+    double last_fps() const { return last_fps_; }
+    double last_mhz() const { return last_mhz_; }
+
+    void set_fullscreen(bool fs) {
+        fullscreen_ = fs;
+        if (window_) {
+            SDL_SetWindowFullscreen(window_, fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        }
+    }
+
     ~SdlFrontend() { shutdown(); }
 
-    bool init(int frame_w, int frame_h, int scale, bool enable_audio, int audio_rate, bool grab_mouse) {
+    bool init(int frame_w, int frame_h, int scale, bool enable_audio, int audio_rate, bool grab_mouse,
+              bool enable_imgui = true) {
         frame_w_ = frame_w;
         frame_h_ = frame_h;
         audio_rate_ = (audio_rate > 0) ? audio_rate : 48000;
@@ -198,7 +219,6 @@ public:
             shutdown();
             return false;
         }
-        SDL_RenderSetLogicalSize(renderer_, frame_w_, frame_h_);
 
         texture_ = SDL_CreateTexture(
             renderer_,
@@ -211,6 +231,18 @@ public:
             shutdown();
             return false;
         }
+
+#ifdef USE_IMGUI
+        if (enable_imgui) {
+            if (!imgui_.init(window_, renderer_)) {
+                std::cerr << "Warning: ImGui initialization failed; continuing without UI overlay.\n";
+            } else {
+                imgui_enabled_ = true;
+            }
+        }
+#else
+        (void)enable_imgui;
+#endif
 
         if (enable_audio) {
             SDL_AudioSpec want{};
@@ -239,6 +271,10 @@ public:
     }
 
     void shutdown() {
+#ifdef USE_IMGUI
+        imgui_.shutdown();
+        imgui_enabled_ = false;
+#endif
         if (controller_) {
             SDL_GameControllerClose(controller_);
             controller_ = nullptr;
@@ -307,12 +343,41 @@ public:
         audio_batch_.clear();
     }
 
+#ifdef USE_IMGUI
+    void present_frame(const std::vector<uint8_t> &rgb, bool completed_frame,
+                       mindset_imgui::UiState *ui = nullptr) {
+#else
     void present_frame(const std::vector<uint8_t> &rgb, bool completed_frame) {
+#endif
         if (!renderer_ || !texture_) return;
         if (completed_frame) frames_since_title_++;
         SDL_UpdateTexture(texture_, nullptr, rgb.data(), frame_w_ * 3);
+
+        int out_w = frame_w_, out_h = frame_h_;
+        SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
+        int win_w = out_w, win_h = out_h;
+        if (window_) SDL_GetWindowSize(window_, &win_w, &win_h);
+        int top_px = 0;
+#ifdef USE_IMGUI
+        if (imgui_enabled_ && ui && ui->overlay_visible && win_h > 0) {
+            top_px = (imgui_.top_bar_height() * out_h) / win_h;
+        }
+#endif
+        const int avail_h = std::max(1, out_h - top_px);
+        const double sc = std::min(static_cast<double>(out_w) / static_cast<double>(frame_w_),
+                                   static_cast<double>(avail_h) / static_cast<double>(frame_h_));
+        const int dst_w = std::max(1, static_cast<int>(frame_w_ * sc));
+        const int dst_h = std::max(1, static_cast<int>(frame_h_ * sc));
+        SDL_Rect dst{(out_w - dst_w) / 2, top_px + (avail_h - dst_h) / 2, dst_w, dst_h};
+
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
         SDL_RenderClear(renderer_);
-        SDL_RenderCopy(renderer_, texture_, nullptr, nullptr);
+        SDL_RenderCopy(renderer_, texture_, nullptr, &dst);
+#ifdef USE_IMGUI
+        if (imgui_enabled_ && ui) {
+            imgui_.render(*ui);
+        }
+#endif
         SDL_RenderPresent(renderer_);
         last_present_ms_ = SDL_GetTicks();
     }
@@ -324,6 +389,16 @@ public:
     void poll_events() {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+#ifdef USE_IMGUI
+            if (imgui_enabled_ && !mouse_grabbed_) {
+                imgui_.process_event(ev);
+            }
+            const bool ui_want_kbd = imgui_enabled_ && !mouse_grabbed_ && imgui_.want_capture_keyboard();
+            const bool ui_want_mouse = imgui_enabled_ && !mouse_grabbed_ && imgui_.want_capture_mouse();
+#else
+            const bool ui_want_kbd = false;
+            const bool ui_want_mouse = false;
+#endif
             switch (ev.type) {
                 case SDL_QUIT:
                     quit_requested = true;
@@ -346,11 +421,16 @@ public:
                     // Simulator hotkeys (Ctrl+Shift+<key>) so all Mindset keys pass unmodified
                     if (pressed && !ev.key.repeat && ctrl_shift) {
                         if (sc == SDL_SCANCODE_F) {
-                            fullscreen_ = !fullscreen_;
-                            SDL_SetWindowFullscreen(window_, fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                            set_fullscreen(!fullscreen_);
                             break;
                         } else if (sc == SDL_SCANCODE_M) {
                             audio_muted = !audio_muted;
+                            break;
+                        } else if (sc == SDL_SCANCODE_O) {
+                            overlay_toggle_requested = true;
+                            break;
+                        } else if (sc == SDL_SCANCODE_P) {
+                            pause_toggle_requested = true;
                             break;
                         } else if (sc == SDL_SCANCODE_R) {
                             reset_requested = true;
@@ -375,6 +455,8 @@ public:
                             break;
                         }
                     }
+
+                    if (ui_want_kbd) break;
 
                     // Bare F11 (without Alt/Ctrl/Shift) triggers Mindset Alt+SysConfig
                     // automatically since unshifted SysConfig (0x56) is unused by BIOS.
@@ -401,6 +483,7 @@ public:
 
                 case SDL_MOUSEBUTTONDOWN:
                 case SDL_MOUSEBUTTONUP: {
+                    if (ui_want_mouse) break;
                     const bool pressed = (ev.type == SDL_MOUSEBUTTONDOWN);
                     if (!mouse_grabbed_ && pressed && ev.button.button == SDL_BUTTON_LEFT) {
                         set_mouse_grab(true);
@@ -538,6 +621,8 @@ public:
         double sec = static_cast<double>(dt) / 1000.0;
         double fps = static_cast<double>(frames_since_title_) / sec;
         double mhz = static_cast<double>(total_cycles - last_title_cycles_) / (sec * 1e6);
+        last_fps_ = fps;
+        last_mhz_ = mhz;
 
         char title[256];
         std::snprintf(
@@ -593,6 +678,10 @@ private:
     SDL_AudioDeviceID audio_dev_ = 0;
     SDL_GameController *controller_ = nullptr;
     SDL_Joystick *joystick_ = nullptr;
+#ifdef USE_IMGUI
+    mindset_imgui::ImGuiOverlay imgui_;
+    bool imgui_enabled_ = false;
+#endif
 
     int frame_w_ = 752;
     int frame_h_ = 480;
@@ -620,6 +709,8 @@ private:
     uint32_t last_present_ms_ = 0;
     uint64_t last_title_cycles_ = 0;
     int frames_since_title_ = 0;
+    double last_fps_ = 0.0;
+    double last_mhz_ = 0.0;
 };
 
 } // namespace mindset_sdl

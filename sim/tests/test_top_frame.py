@@ -287,7 +287,7 @@ def test_sdl2_gui_mode(tmp_path):
     env["SDL_VIDEODRIVER"] = "dummy"
     env["SDL_AUDIODRIVER"] = "dummy"
 
-    if "built with SDL2 support" in help_res.stdout:
+    if "SDL2 GUI Controls" in help_res.stdout:
         res = subprocess.run(
             [
                 str(SIM_BIN),
@@ -307,6 +307,23 @@ def test_sdl2_gui_mode(tmp_path):
         assert img.size == (752, 480)
         assert img.getpixel((10, 10)) == (rgb3_to_8(1), rgb3_to_8(2), rgb3_to_8(3))
         assert img.getpixel((51, 37)) == (rgb3_to_8(0), rgb3_to_8(5), rgb3_to_8(0))
+
+        # Also verify --no-imgui cleanly disables the Dear ImGui overlay
+        res_no_ui = subprocess.run(
+            [
+                str(SIM_BIN),
+                "--gui",
+                "--no-imgui",
+                "--scale", "1",
+                "--bios", str(bios_path),
+                "--frames", "2",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "halted=1" in res_no_ui.stdout, res_no_ui.stdout
     else:
         res = subprocess.run(
             [str(SIM_BIN), "--gui"],

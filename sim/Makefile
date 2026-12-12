@@ -21,6 +21,7 @@ VERILATOR  ?= verilator
 PYTHON     ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 USE_LIBPNG ?= auto
 USE_SDL2   ?= auto
+USE_IMGUI  ?= auto
 TRACE      ?= 1
 
 # Auto-detect libpng via pkg-config; fall back to built-in zero-dependency PNG writer
@@ -53,6 +54,32 @@ else
   SDL2_LDFLAGS :=
 endif
 
+# Auto-enable vendored Dear ImGui overlay when SDL2 is enabled
+ifeq ($(USE_IMGUI),auto)
+  ifeq ($(HAVE_SDL2),1)
+    HAVE_IMGUI := $(if $(wildcard third_party/imgui/imgui.h),1,0)
+  else
+    HAVE_IMGUI := 0
+  endif
+else
+  HAVE_IMGUI := $(if $(filter 1,$(HAVE_SDL2)),$(USE_IMGUI),0)
+endif
+
+ifeq ($(HAVE_IMGUI),1)
+  IMGUI_DIR    := third_party/imgui
+  IMGUI_CFLAGS := -DUSE_IMGUI -I../$(IMGUI_DIR) -I../$(IMGUI_DIR)/backends
+  IMGUI_SRCS   := \
+	$(IMGUI_DIR)/imgui.cpp \
+	$(IMGUI_DIR)/imgui_draw.cpp \
+	$(IMGUI_DIR)/imgui_tables.cpp \
+	$(IMGUI_DIR)/imgui_widgets.cpp \
+	$(IMGUI_DIR)/backends/imgui_impl_sdl2.cpp \
+	$(IMGUI_DIR)/backends/imgui_impl_sdlrenderer2.cpp
+else
+  IMGUI_CFLAGS :=
+  IMGUI_SRCS   :=
+endif
+
 ifeq ($(TRACE),1)
   TRACE_VFLAGS := --trace
   TRACE_CFLAGS := -DUSE_TRACE
@@ -67,7 +94,7 @@ else
   WIN_LDFLAGS :=
 endif
 
-SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS)
+SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS) $(IMGUI_CFLAGS)
 SIM_LDFLAGS := $(strip $(PNG_LDFLAGS) $(SDL2_LDFLAGS) $(WIN_LDFLAGS))
 
 SIM_BIN := $(BUILD_DIR)/Vmindset_top$(EXEEXT)
@@ -160,7 +187,7 @@ all: lint sim
 lint:
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module mindset_top $(CORE_SRCS)
 
-$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp ntsc_composite.hpp rs232_bridge.hpp
+$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp imgui_overlay.hpp ntsc_composite.hpp rs232_bridge.hpp $(IMGUI_SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build $(TRACE_VFLAGS) -j 0 \
 		--Mdir $(BUILD_DIR) \
@@ -168,7 +195,7 @@ $(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp ntsc_composite.hpp rs232_
 		$(VFLAGS) \
 		-CFLAGS "$(SIM_CFLAGS)" \
 		$(if $(SIM_LDFLAGS),-LDFLAGS "$(SIM_LDFLAGS)") \
-		$(CORE_SRCS) sim_main.cpp
+		$(CORE_SRCS) sim_main.cpp $(IMGUI_SRCS)
 
 sim: $(SIM_BIN)
 

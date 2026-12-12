@@ -482,6 +482,7 @@ int main(int argc, char **argv) {
     bool enable_audio = true;
     int audio_rate = 48000;
     bool grab_mouse = false;
+    bool enable_imgui = true;
 
     for (int i = 1; i < argc; ++i) {
         std::string raw_arg = argv[i];
@@ -609,6 +610,8 @@ int main(int argc, char **argv) {
             audio_rate = std::atoi(val.c_str());
         } else if (arg == "--mouse-grab") {
             grab_mouse = true;
+        } else if (arg == "--no-imgui") {
+            enable_imgui = false;
         } else if (arg == "--cycles") {
             if (!take_val(val)) return 1;
             max_cycles = std::strtoull(val.c_str(), nullptr, 0);
@@ -650,14 +653,20 @@ int main(int argc, char **argv) {
                       << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram | --cart2-nvram-file <f>]\n"
                       << "                    [--rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>] | --no-rs232]\n"
                       << "                    [--stereo | --no-stereo] [--composite [--ntsc-hue <deg>]]\n"
-                      << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab]]\n"
+                      << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab] [--no-imgui]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
                       << "                    [--screenshot <out.png>] [--wav <out.wav>] [--trace <out.vcd>]\n"
                       << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd] [--log-rs232] [--log-sasi]\n"
 #ifdef USE_SDL2
-                      << "\nSDL2 GUI Controls (built with SDL2 support):\n"
+                      << "\nSDL2 GUI Controls (built with SDL2"
+#ifdef USE_IMGUI
+                      << " + Dear ImGui"
+#endif
+                      << " support):\n"
                       << "  Click window    Capture mouse for Mindset mouse input\n"
                       << "  Right Ctrl      Release captured mouse (or Ctrl+Shift+G)\n"
+                      << "  Ctrl+Shift+O    Toggle Dear ImGui menu bar & windows\n"
+                      << "  Ctrl+Shift+P    Pause / resume simulation\n"
                       << "  Ctrl+Shift+B    Open Mindset System Configuration (also F11, Alt+F11, Ctrl+Shift+F11, or --setup)\n"
                       << "  Ctrl+Shift+A    Send Mindset Alt-Reset (Alt+F12) to exit System Config & boot Disk\n"
                       << "  Ctrl+Shift+C    Toggle NTSC composite artifact/gamma filter (NTSC / RGB)\n"
@@ -850,7 +859,7 @@ int main(int argc, char **argv) {
 #ifdef USE_SDL2
     mindset_sdl::SdlFrontend sdl;
     if (gui_mode) {
-        if (!sdl.init(FRAME_W, FRAME_H, gui_scale, enable_audio, audio_rate, grab_mouse)) {
+        if (!sdl.init(FRAME_W, FRAME_H, gui_scale, enable_audio, audio_rate, grab_mouse, enable_imgui)) {
             return 1;
         }
         if (!sys_nvram_en) {
@@ -1073,6 +1082,215 @@ int main(int argc, char **argv) {
     }
 
     uint64_t cycles = 0;
+#ifdef USE_SDL2
+    bool sim_paused = false;
+#ifdef USE_IMGUI
+    mindset_imgui::UiState ui;
+    ui.overlay_visible = enable_imgui;
+    ui.composite_mode  = composite_mode;
+    ui.ntsc_hue        = ntsc_hue;
+    ui.stereo_en       = stereo_en;
+    ui.rs232_en        = rs232_en;
+    ui.sasi_en         = sasi_en;
+    ui.sys_nvram_en    = sys_nvram_en;
+    ui.cart_loaded[0]  = !cart_data[0].empty();
+    ui.cart_loaded[1]  = !cart_data[1].empty();
+    ui.cart_nvram_en[0] = cart_nvram_en[0];
+    ui.cart_nvram_en[1] = cart_nvram_en[1];
+    ui.nvram_path       = nvram_path;
+    ui.cart_nvram_path[0] = cart_nvram_path[0];
+    ui.cart_nvram_path[1] = cart_nvram_path[1];
+    ui.log_io    = &log_io;
+    ui.log_fdc   = &log_fdc;
+    ui.log_pcb   = &log_pcb;
+    ui.log_vdp   = &log_vdp;
+    ui.log_gcp   = &log_gcp;
+    ui.log_snd   = &log_snd;
+    ui.log_rs232 = &log_rs232;
+    ui.log_sasi  = &log_sasi;
+#endif
+
+    auto present_gui = [&](const std::vector<uint8_t> &raw, bool completed) {
+#ifdef USE_IMGUI
+        ui.paused          = sim_paused;
+        ui.cycles          = cycles;
+        ui.frames          = frames_done;
+        ui.fps             = sdl.last_fps();
+        ui.mhz             = sdl.last_mhz();
+        ui.cpu_halted      = (top.dbg_cpu_halted != 0);
+        ui.last_io_addr    = top.dbg_last_io_addr;
+        ui.last_io_data    = top.dbg_last_io_data;
+        ui.led_red         = (top.led_red != 0);
+        ui.led_yellow      = (top.led_yellow != 0);
+        ui.led_green       = (top.led_green != 0);
+        ui.led_fdd0        = (top.led_fdd0 != 0);
+        ui.led_fdd1        = (top.led_fdd1 != 0);
+        ui.led_hd          = (top.led_hd != 0);
+        ui.mouse_grabbed   = sdl.is_mouse_grabbed();
+        ui.composite_mode  = composite_mode;
+        ui.ntsc_hue        = ntsc_hue;
+        ui.audio_available = sdl.has_audio();
+        ui.audio_rate      = sdl.audio_rate();
+        ui.audio_muted     = sdl.audio_muted;
+        ui.fullscreen      = sdl.is_fullscreen();
+        for (int d = 0; d < 2; ++d) {
+            ui.floppy_path[d]  = floppy_path[d];
+            ui.floppy_size[d]  = floppy_data[d].size();
+            ui.floppy_ro[d]    = floppy_readonly[d];
+            ui.floppy_dirty[d] = floppy_dirty[d];
+            ui.floppy_imd[d]   = floppy_was_imd[d];
+        }
+        ui.hd_path  = hd_path;
+        ui.hd_size  = hd_data.size();
+        ui.hd_ro    = hd_readonly;
+        ui.hd_dirty = hd_dirty;
+
+        sdl.present_frame(prepare_display_fb(raw), completed, &ui);
+
+        sim_paused      = ui.paused;
+        sdl.audio_muted = ui.audio_muted;
+        if (ui.composite_changed) {
+            ui.composite_changed = false;
+            composite_mode = ui.composite_mode;
+            std::printf("Video mode: %s\n", composite_mode ? "NTSC Composite" : "RGB");
+        }
+        if (ui.ntsc_hue_changed) {
+            ui.ntsc_hue_changed = false;
+            ntsc_hue = ui.ntsc_hue;
+            ntsc_filter.configure(ntsc_hue);
+        }
+        if (ui.fullscreen_changed) {
+            ui.fullscreen_changed = false;
+            sdl.set_fullscreen(ui.fullscreen);
+        }
+        if (ui.req_reset)         { ui.req_reset = false;         sdl.reset_requested = true; }
+        if (ui.req_alt_reset)     { ui.req_alt_reset = false;     sdl.alt_reset_requested = true; }
+        if (ui.req_sys_config)    { ui.req_sys_config = false;    sdl.sys_config_requested = true; }
+        if (ui.req_screenshot)    { ui.req_screenshot = false;    sdl.screenshot_requested = true; }
+        if (ui.req_swap_floppies) { ui.req_swap_floppies = false; sdl.swap_floppies_requested = true; }
+        if (ui.req_quit)          { ui.req_quit = false;          sdl.quit_requested = true; }
+#else
+        sdl.present_frame(prepare_display_fb(raw), completed);
+#endif
+    };
+
+    auto handle_gui_actions = [&]() {
+        if (sdl.pause_toggle_requested) {
+            sdl.pause_toggle_requested = false;
+            sim_paused = !sim_paused;
+            std::printf("Simulation %s\n", sim_paused ? "PAUSED" : "RESUMED");
+        }
+        if (sdl.overlay_toggle_requested) {
+            sdl.overlay_toggle_requested = false;
+#ifdef USE_IMGUI
+            ui.overlay_visible = !ui.overlay_visible;
+#endif
+        }
+        if (sdl.reset_requested) {
+            sdl.reset_requested = false;
+            top.reset = 1;
+            for (int i = 0; i < 8; ++i) tick();
+            top.reset = 0;
+            tick();
+            mount_floppies();
+            sd_active_drv = -1;
+            top.sd_ack = 0;
+            px = 0;
+            py = 0;
+        }
+        if (sdl.alt_reset_requested) {
+            sdl.alt_reset_requested = false;
+            start_alt_macro(0x007); // Alt + Reset (F12)
+        }
+        if (sdl.sys_config_requested) {
+            sdl.sys_config_requested = false;
+            start_alt_macro(0x078); // Alt + Sys Config (F11)
+        }
+        if (sdl.composite_toggle_requested) {
+            sdl.composite_toggle_requested = false;
+            composite_mode = !composite_mode;
+            std::printf("Video mode: %s\n", composite_mode ? "NTSC Composite" : "RGB");
+            present_gui(have_frame ? completed_fb : fb, false);
+        }
+        if (sdl.swap_floppies_requested && sd_active_drv < 0) {
+            sdl.swap_floppies_requested = false;
+            std::swap(floppy_data[0], floppy_data[1]);
+            std::swap(floppy_path[0], floppy_path[1]);
+            std::swap(floppy_readonly[0], floppy_readonly[1]);
+            std::swap(floppy_dirty[0], floppy_dirty[1]);
+            std::swap(floppy_was_imd[0], floppy_was_imd[1]);
+            mount_floppies();
+            std::printf("Swapped Floppy A <-> B:\n  Floppy A: %s (%zu bytes)\n  Floppy B: %s (%zu bytes)\n",
+                        floppy_path[0].empty() ? "<empty>" : floppy_path[0].c_str(), floppy_data[0].size(),
+                        floppy_path[1].empty() ? "<empty>" : floppy_path[1].c_str(), floppy_data[1].size());
+        }
+#ifdef USE_IMGUI
+        if (ui.req_eject_floppy_drv >= 0 && ui.req_eject_floppy_drv < 2 && sd_active_drv < 0) {
+            int d = ui.req_eject_floppy_drv;
+            ui.req_eject_floppy_drv = -1;
+            if (floppy_dirty[d] && !floppy_readonly[d] && !floppy_was_imd[d] && !floppy_path[d].empty()) {
+                std::ofstream flf(floppy_path[d], std::ios::binary | std::ios::trunc);
+                if (flf) {
+                    flf.write(reinterpret_cast<const char *>(floppy_data[d].data()),
+                              static_cast<std::streamsize>(floppy_data[d].size()));
+                }
+            }
+            floppy_data[d].clear();
+            floppy_path[d].clear();
+            floppy_readonly[d] = false;
+            floppy_dirty[d] = false;
+            floppy_was_imd[d] = false;
+            mount_floppies();
+            ui.status_toast = std::string("Ejected Floppy ") + static_cast<char>('A' + d);
+        }
+        if (ui.req_mount_floppy_drv >= 0 && ui.req_mount_floppy_drv < 2 && sd_active_drv < 0) {
+            int d = ui.req_mount_floppy_drv;
+            std::string path = ui.req_mount_floppy_path;
+            bool ro = ui.req_mount_floppy_ro;
+            ui.req_mount_floppy_drv = -1;
+            std::vector<uint8_t> raw_in, decoded;
+            if (read_file(path, raw_in)) {
+                if (floppy_dirty[d] && !floppy_readonly[d] && !floppy_was_imd[d] && !floppy_path[d].empty()) {
+                    std::ofstream flf(floppy_path[d], std::ios::binary | std::ios::trunc);
+                    if (flf) {
+                        flf.write(reinterpret_cast<const char *>(floppy_data[d].data()),
+                                  static_cast<std::streamsize>(floppy_data[d].size()));
+                    }
+                }
+                bool was_imd = decode_imd_to_raw(raw_in, decoded);
+                if (!was_imd) {
+                    decoded = std::move(raw_in);
+                    normalize_imdu_chess_img(decoded);
+                }
+                floppy_data[d]     = std::move(decoded);
+                floppy_path[d]     = path;
+                floppy_readonly[d] = ro;
+                floppy_dirty[d]    = false;
+                floppy_was_imd[d]  = was_imd;
+                mount_floppies();
+                ui.status_toast = std::string("Mounted Floppy ") + static_cast<char>('A' + d) + ": " + path;
+                std::printf("Mounted Floppy %c: %s (%zu bytes%s, %s%s)\n",
+                            'A' + d, path.c_str(), floppy_data[d].size(),
+                            was_imd ? " decoded from IMD" : "",
+                            describe_floppy_geom(floppy_data[d].size()),
+                            ro ? ", read-only" : "");
+            } else {
+                ui.status_toast = "Error: cannot open " + path;
+            }
+        }
+#endif
+        if (sdl.screenshot_requested) {
+            sdl.screenshot_requested = false;
+            char snap_name[64];
+            std::snprintf(snap_name, sizeof(snap_name), "mindset_snap_%04d.png", snap_index++);
+            const auto &out_fb = prepare_display_fb(have_frame ? completed_fb : fb);
+            if (write_png(snap_name, FRAME_W, FRAME_H, out_fb)) {
+                std::printf("Saved screenshot: %s\n", snap_name);
+            }
+        }
+    };
+#endif
+
     for (; unlimited || cycles < max_cycles; ++cycles) {
         if ((cycles & 0xFFFULL) == 0) {
             if (boot_to_setup && sys_nvram_en && !setup_triggered && frames_done >= 410) {
@@ -1101,54 +1319,15 @@ int main(int argc, char **argv) {
             if ((cycles & 0xFFFULL) == 0) {
                 sdl.poll_events();
                 top.joystick_0 = sdl.read_joystick();
+                handle_gui_actions();
                 if (sdl.quit_requested) break;
-                if (sdl.reset_requested) {
-                    sdl.reset_requested = false;
-                    top.reset = 1;
-                    for (int i = 0; i < 8; ++i) tick();
-                    top.reset = 0;
-                    tick();
-                    mount_floppies();
-                    sd_active_drv = -1;
-                    top.sd_ack = 0;
-                    px = 0;
-                    py = 0;
+                while (sim_paused && !sdl.quit_requested) {
+                    sdl.poll_events();
+                    handle_gui_actions();
+                    present_gui(have_frame ? completed_fb : fb, false);
+                    SDL_Delay(16);
                 }
-                if (sdl.alt_reset_requested) {
-                    sdl.alt_reset_requested = false;
-                    start_alt_macro(0x007); // Alt + Reset (F12)
-                }
-                if (sdl.sys_config_requested) {
-                    sdl.sys_config_requested = false;
-                    start_alt_macro(0x078); // Alt + Sys Config (F11)
-                }
-                if (sdl.composite_toggle_requested) {
-                    sdl.composite_toggle_requested = false;
-                    composite_mode = !composite_mode;
-                    std::printf("Video mode: %s\n", composite_mode ? "NTSC Composite" : "RGB");
-                    sdl.present_frame(prepare_display_fb(have_frame ? completed_fb : fb), false);
-                }
-                if (sdl.swap_floppies_requested && sd_active_drv < 0) {
-                    sdl.swap_floppies_requested = false;
-                    std::swap(floppy_data[0], floppy_data[1]);
-                    std::swap(floppy_path[0], floppy_path[1]);
-                    std::swap(floppy_readonly[0], floppy_readonly[1]);
-                    std::swap(floppy_dirty[0], floppy_dirty[1]);
-                    std::swap(floppy_was_imd[0], floppy_was_imd[1]);
-                    mount_floppies();
-                    std::printf("Swapped Floppy A <-> B:\n  Floppy A: %s (%zu bytes)\n  Floppy B: %s (%zu bytes)\n",
-                                floppy_path[0].empty() ? "<empty>" : floppy_path[0].c_str(), floppy_data[0].size(),
-                                floppy_path[1].empty() ? "<empty>" : floppy_path[1].c_str(), floppy_data[1].size());
-                }
-                if (sdl.screenshot_requested) {
-                    sdl.screenshot_requested = false;
-                    char snap_name[64];
-                    std::snprintf(snap_name, sizeof(snap_name), "mindset_snap_%04d.png", snap_index++);
-                    const auto &out_fb = prepare_display_fb(have_frame ? completed_fb : fb);
-                    if (write_png(snap_name, FRAME_W, FRAME_H, out_fb)) {
-                        std::printf("Saved screenshot: %s\n", snap_name);
-                    }
-                }
+                if (sdl.quit_requested) break;
             }
 
             if (input_cooldown > 0) {
@@ -1168,7 +1347,7 @@ int main(int argc, char **argv) {
 
             if ((cycles & 0xFFFFULL) == 0) {
                 if (sdl.should_present_periodic(50)) {
-                    sdl.present_frame(prepare_display_fb(have_frame ? completed_fb : fb), false);
+                    present_gui(have_frame ? completed_fb : fb, false);
                 }
                 sdl.update_title_if_due(
                     cycles,
@@ -1313,7 +1492,7 @@ int main(int argc, char **argv) {
                     frames_done++;
 #ifdef USE_SDL2
                     if (gui_mode) {
-                        sdl.present_frame(prepare_display_fb(completed_fb), true);
+                        present_gui(completed_fb, true);
                     }
 #endif
                 }

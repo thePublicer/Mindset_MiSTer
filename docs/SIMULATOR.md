@@ -46,15 +46,20 @@ make -C sim test
 .\sim\run_sim.ps1 test
 ```
 
-## Interactive Real-Time SDL2 Simulator
+## Interactive Real-Time SDL2 + Dear ImGui Simulator
 
-When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` provides a real-time SDL2 window (`752×480` RGB24 with optional live NTSC composite preview), 48 kHz stereo PCM audio output, and live keyboard, mouse, and gamepad/joystick input:
+When SDL2 is installed (`USE_SDL2=auto`), `Vmindset_top` provides a real-time SDL2 window (`752×480` RGB24 with optional live NTSC composite preview), 48 kHz stereo PCM audio output, live keyboard/mouse/gamepad input, and an integrated **Dear ImGui** overlay (`USE_IMGUI=auto`, rendered via `SDL_Renderer2` with zero extra dependencies):
+
+- **Top Menu Bar** (`Machine`, `Video`, `Audio`, `Drives`, `Windows`, plus live front-panel LEDs & FPS/MHz strip)
+- **Drives & Media Manager**: inspect Floppy `A:`/`B:`, Hard Disk `C:`, Cart `1`/`2`, and System NVRAM, or mount/eject/swap floppies at runtime
+- **Live Controls**: pause/resume (`Ctrl+Shift+P`), live NTSC hue slider, front-panel LED & CPU status window, and toggleable subsystem trace logs (`IO`, `FDC`, `SASI`, `PCB`, `VDP`, `SND`, `RS-232`)
+- Press **`Ctrl+Shift+O`** anytime to hide/show the ImGui overlay, or pass `--no-imgui` at launch for raw video only.
 
 ```bash
 # Build simulator optimized for interactive speed (TRACE=0 disables VCD overhead)
 make -C sim clean && make -C sim sim TRACE=0
 
-# Launch real-time SDL2 window with Mindset ROMs and a boot floppy (.img, .dsk, or .imd)
+# Launch real-time SDL2 + ImGui window with Mindset ROMs and a boot floppy (.img, .dsk, or .imd)
 # (On Windows MSYS2, run ./sim/build/Vmindset_top.exe)
 ./sim/build/Vmindset_top --gui --scale 2 \
   --bios boot.rom \
@@ -71,6 +76,7 @@ By default, battery-backed System NVRAM and the host Real-Time Clock are active 
 | **`F11`** (single key) | Anytime after POST in `--gui` | Automatically sends Mindset `Alt + Sys Config` (unshifted `Sys Config` is unused by Mindset BIOS) |
 | **`Alt+F11`** | Anytime after POST in `--gui` | Authentic Mindset hardware `Alt + Sys Config` key combination |
 | **`Ctrl+Shift+B`** or **`Ctrl+Shift+F11`** | Anytime after POST in `--gui` | OS-safe simulator hotkeys when macOS, Windows, or Linux intercepts `F11` / `Alt+F11` |
+| **ImGui `Machine → System Configuration`** | Anytime after POST in `--gui` | One-click menu trigger (also available on the Status & LEDs window) |
 | **`--setup`** (or **`--sys-config`**) | At launch (`--gui` or headless) | Boots straight into System Configuration while keeping your saved `--nvram` settings and live host clock intact (no `Power Fail`) |
 | **`--power-fail`** | At launch (`--gui` or headless) | Emulates dead NVRAM batteries, halting at the authentic red `Power Fail` System Configuration screen |
 
@@ -95,7 +101,7 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 - `--rs232-tcp <port>` / `--rs232-baud <rate>`: Auto-enable Slot 1 RS-232 and bridge UART to a local TCP server (`127.0.0.1:<port>`, 8N1, default `9600` baud)
 
 ### Video, Audio, Capture & Diagnostics
-- `--gui` (or `--sdl`) / `--scale <N>` / `--mouse-grab`: Open real-time SDL2 window, set integer scale, or capture mouse at startup
+- `--gui` (or `--sdl`) / `--scale <N>` / `--mouse-grab` / `--no-imgui`: Open real-time SDL2 window, set integer scale, capture mouse at startup, or disable the Dear ImGui overlay
 - `--composite` (or `--ntsc`) / `--ntsc-hue <deg>`: Enable optional NTSC composite color-artifact & CRT gamma preview filter (default hue `0°`)
 - `--no-audio` / `--audio-rate <Hz>` / `--wav <out.wav>`: Disable live audio, select sample rate (default `48000`), or record stereo 16-bit PCM WAV
 - `--cycles <N>` / `--frames <N>` / `--stop-on-hlt` / `--screenshot <out.png>` / `--trace <out.vcd>`: Headless simulation limits and output capture
@@ -104,9 +110,11 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 ## SDL2 Input & Simulator Hotkeys
 
 - **Keyboard**: Mapped directly to the Mindset 11×9 matrix (`F11` = Sys Config, `F12` = Reset, `Left Super/Win` = Start, `Right Super/Win` = Break)
-- **Mouse**: Click inside the window to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
+- **Mouse**: Click inside the Mindset screen to capture mouse; press **Right Ctrl** (or **Ctrl+Shift+G**) to release
 - **Gamepad / Joystick**: Hot-pluggable SDL2 GameController / USB Joystick mapped to Mindset Joystick (`D-Pad` / Left Stick + `A`/`X` = Button 1, `B`/`Y` = Button 2)
 - **Simulator Hotkeys**:
+  - `Ctrl+Shift+O`: Toggle Dear ImGui overlay (menu bar & floating windows)
+  - `Ctrl+Shift+P`: Pause / resume simulation
   - `Ctrl+Shift+B` (or `Ctrl+Shift+F11` / `F11` / `Alt+F11`): Open Mindset System Configuration
   - `Ctrl+Shift+A` (or `Alt+F12`): Send Mindset `Alt-Reset` (exit System Configuration / warm reboot)
   - `Ctrl+Shift+C`: Toggle `NTSC` composite / `RGB` output
