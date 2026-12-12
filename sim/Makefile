@@ -89,12 +89,15 @@ else
 endif
 
 ifeq ($(IS_WINDOWS),1)
+  # Work around GCC 16 MinGW-w64 PR 125359 (undefined std::string&& ctor under C++20 default)
+  WIN_CFLAGS  := -std=c++17
   WIN_LDFLAGS := -lws2_32
 else
+  WIN_CFLAGS  :=
   WIN_LDFLAGS :=
 endif
 
-SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS) $(IMGUI_CFLAGS)
+SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS) $(IMGUI_CFLAGS) $(WIN_CFLAGS)
 SIM_LDFLAGS := $(strip $(PNG_LDFLAGS) $(SDL2_LDFLAGS) $(WIN_LDFLAGS))
 
 SIM_BIN := $(BUILD_DIR)/Vmindset_top$(EXEEXT)
