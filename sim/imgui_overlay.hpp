@@ -186,6 +186,7 @@ public:
         }
         ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer_);
         SDL_RenderSetScale(renderer_, prev_sx, prev_sy);
+        SDL_RenderSetViewport(renderer_, nullptr);
     }
 
 private:

@@ -371,6 +371,8 @@ public:
         SDL_Rect dst{(out_w - dst_w) / 2, top_px + (avail_h - dst_h) / 2, dst_w, dst_h};
 
         SDL_RenderSetScale(renderer_, 1.0f, 1.0f);
+        SDL_RenderSetViewport(renderer_, nullptr);
+        SDL_RenderSetClipRect(renderer_, nullptr);
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
         SDL_RenderClear(renderer_);
         SDL_RenderCopy(renderer_, texture_, nullptr, &dst);
