@@ -370,6 +370,7 @@ public:
         const int dst_h = std::max(1, static_cast<int>(frame_h_ * sc));
         SDL_Rect dst{(out_w - dst_w) / 2, top_px + (avail_h - dst_h) / 2, dst_w, dst_h};
 
+        SDL_RenderSetScale(renderer_, 1.0f, 1.0f);
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
         SDL_RenderClear(renderer_);
         SDL_RenderCopy(renderer_, texture_, nullptr, &dst);

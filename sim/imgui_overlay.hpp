@@ -178,7 +178,14 @@ public:
         if (show_controls_win_) draw_controls_window();
 
         ImGui::Render();
+        const ImGuiIO &io = ImGui::GetIO();
+        float prev_sx = 1.0f, prev_sy = 1.0f;
+        SDL_RenderGetScale(renderer_, &prev_sx, &prev_sy);
+        if (io.DisplayFramebufferScale.x > 0.0f && io.DisplayFramebufferScale.y > 0.0f) {
+            SDL_RenderSetScale(renderer_, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+        }
         ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer_);
+        SDL_RenderSetScale(renderer_, prev_sx, prev_sy);
     }
 
 private:
