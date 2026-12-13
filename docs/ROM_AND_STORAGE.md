@@ -68,8 +68,33 @@ python3 -c 'open("hh725_20mb.hdv", "wb").truncate(612 * 4 * 17 * 512)'
 1. Boot with the **Mindset Hard Disk BIOS v1.02** cartridge in Cart 1 (`--cart1-lo Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin --cart1-hi Mindset-HardDisk-Cart-HI-U1-27C64-0375.bin`), `--hd hh725_20mb.hdv`, and an MS-DOS boot floppy (`--floppy-a dos.imd`).
 2. Keep **`1. Cart 1`** first in Mindset System Configuration `Program Load Priority` (the default) so `Hard Disk BIOS Installed. Version 1.02` initializes `INT 13h` before booting MS-DOS.
 3. Allow ~24 s Mindset-time on cold spin-up (~6 s on warm `Ctrl+Alt+Del`) for the SASI target/LUN scan to print `Fixed disk 0 has 1 drives.`.
-4. Partition with `FDISK`, reboot, and format with **`HFORMAT C: /S`**.
+4. Partition with `FDISK` (for standalone MS-DOS 2.11Z boot, keep the primary active DOS partition at **≤ 480 cylinders / ~16 MB** so it uses 4 KB clusters — see below), reboot, and format with **`HFORMAT C: /S`** (and copy any DOS utilities such as `COMMAND.COM` / `AUTOEXEC.BAT` onto `C:`).
    > **Note (`Divide overflow` with `FORMAT.COM`):** Standard Mindset `FORMAT.COM` contains a 1984 signed 16-bit divide bug (`CWD; DIV 17`) that overflows past 16 MB (LBA 32,768). Always use Mindset's **`HFORMAT.COM`** for 20 MB HH-725 drives (or use a 10 MB Type 0 image if using `FORMAT.COM`).
+
+### Booting Directly from Hard Disk (`C:`)
+
+Once `C:` is partitioned (with an active DOS partition) and formatted with system files (`HFORMAT C: /S`), you can cold-boot straight from `C:` with **no floppy in `A:`**:
+
+- **In `Vmindset_top` (Simulator)**:
+  Omit `--floppy-a` (or eject Floppy `A:` in the Dear ImGui **Drives & Media** window and click **Machine → Hard Reset**):
+  ```bash
+  ./sim/build/Vmindset_top --gui \
+    --bios boot.rom \
+    --cart1-lo Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin \
+    --cart1-hi Mindset-HardDisk-Cart-HI-U1-27C64-0375.bin \
+    --hd hh725_20mb.hdv
+  ```
+  *(Passing `--hd` automatically enables the Slot 2 SASI Hard Disk module.)*
+- **On MiSTer FPGA**:
+  1. In the OSD, open **Hardware → SASI Hard Disk** and set it to **`Enabled`**.
+  2. **Load Cart 1 (Left)** with an interleaved 16 KB Hard Disk BIOS v1.02 `.rom`/`.bin` image.
+  3. **Mount Hard Disk C:** with your formatted `.hdv`/`.img` file, and leave **Floppy A:** unmounted.
+  4. Reset the core (`Reset` in OSD).
+- **What happens at boot**:
+  1. Keep **`1. Cart 1`** first in Mindset System Configuration `Program Load Priority` (the default) so BIOS v1.7 launches the Hard Disk Cartridge.
+  2. The cartridge prints `Hard Disk BIOS Installed. Version 1.02` and scans SASI Target 0 (~24 s Mindset-time on cold boot, ~6 s on warm reset), printing `Fixed disk 0 has 1 drive.`.
+  3. Because Floppy `A:` is empty, the cartridge falls back directly to `C:` (`DL=0x80`), loads the MBR (LBA 0) → active partition VBR → `IO.SYS` + `MSDOS.SYS` + `COMMAND.COM`, and boots straight to the `C>` prompt.
+  > **Tip:** If you leave a bootable floppy in `A:`, the Hard Disk Cartridge always checks Floppy `A:` first and only boots `C:` when `A:` is empty or non-bootable.
 
 ### Hard Disk Cartridge Versions (`v1.02` vs. `X217` / `Version x1.27`)
 
