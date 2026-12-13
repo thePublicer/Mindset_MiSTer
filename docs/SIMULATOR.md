@@ -87,8 +87,8 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 ### ROMs, NVRAM & Boot
 - `--bios <file>` / `--rom-lo <lo> --rom-hi <hi>`: Load a 32/64 KB flat BIOS, 38 KB (M1001) or 70 KB (Mindset II) concatenated `boot.rom`, or interleaved 16/32 KB even/odd BIOS EPROMs (`Vmindset_top` auto-detects 32 KB vs. 64 KB BIOSes)
 - `--sys-rom <file>`, `--snd-rom <file>`, `--kbd-rom <file>`: Load separate 2 KB MCU ROMs when using a flat 32/64 KB BIOS
-- `--mindset2` / `--m1001`: Force the Mindset II (`512 KB` RAM / `64 KB` VRAM) or M1001 (`256 KB` RAM / `32 KB` VRAM) hardware profile regardless of BIOS size
-- `--ram-kb <256|512>` / `--vram-kb <32|64>`: Individually override System RAM (`256` or `512` KB) or Video RAM (`32` or `64` KB)
+- `--mindset2` / `--m1001`: Force the Mindset II (`512 KB` RAM / `128 KB` VRAM) or M1001 (`256 KB` RAM / `32 KB` VRAM) hardware profile regardless of BIOS size
+- `--ram-kb <256|512>` / `--vram-kb <32|128>`: Individually override System RAM (`256` or `512` KB) or Video RAM (`32` or `128` KB)
 - `--nvram <file>`: Load and persist the System `i8042` MCU's 32-byte battery-backed NVRAM (`RAM[0x20–0x3F]`) across sessions
 - `--setup` (or `--sys-config`): Automatically open Mindset System Configuration right after POST while preserving NVRAM & live RTC
 - `--power-fail`: Disable battery-backed NVRAM to show the authentic Mindset `Power Fail` System Configuration screen on cold boot

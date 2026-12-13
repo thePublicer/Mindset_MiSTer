@@ -7,8 +7,8 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 ## BIOS & System Variants
 
 - [x] **Mindset 2 (M1500 / Mindset II) BIOS compatibility**
-  - Reverse-engineered `mindset2bios210lo.bin` + `mindset2bios210hi.bin` (`V2.10`): 64 KB BIOS (`0xF0000–0xFFFFF`), 512 KB System RAM probe, 64 KB dual-bank VRAM (`0xB0000`/`0xB8000` with VDP `wreg=5`/`rreg=5` bit 11 `0x0800` bank flip), and built-in SASI Fixed Disk BIOS (`306`-cyl table).
-  - Implemented [`rtl/mindset_ddram.sv`](../rtl/mindset_ddram.sv) (512 KB System RAM in DE10-Nano DDR3 `0x3000_0000`), VDP `vram_bank_hi` / 64 KB VRAM, 64 KB / 70 KB BIOS auto-detection, OSD `Machine Profile`, and `--mindset2`/`--m1001`/`--ram-kb`/`--vram-kb` simulator flags; verified live V2.10 POST (`RAM = 512k bytes`), 256K/32K override, standalone `C:` boot without Cart 1, and automated `cocotb`/`pytest` tests.
+  - Reverse-engineered `mindset2bios210lo.bin` + `mindset2bios210hi.bin` (`V2.10`): 64 KB BIOS (`0xF0000–0xFFFFF`), 512 KB System RAM probe, 128 KB VRAM (`0xA0000–0xBFFFF`, 4× 32 KB pages with VDP `wreg=5`/`rreg=5` bit 11 `0x0800` bank flip), and built-in SASI Fixed Disk BIOS (`306`-cyl table).
+  - Implemented [`rtl/mindset_ddram.sv`](../rtl/mindset_ddram.sv) (512 KB System RAM in DE10-Nano DDR3 `0x3000_0000`), VDP `vram_bank_hi` / 128 KB VRAM, 64 KB / 70 KB BIOS auto-detection, OSD `Machine Profile`, and `--mindset2`/`--m1001`/`--ram-kb`/`--vram-kb` simulator flags; verified live V2.10 POST (`RAM = 512k bytes`), 256K/32K override, standalone `C:` boot without Cart 1, and automated `cocotb`/`pytest` tests.
 - [x] ~~**Optional `8.000 MHz` 80186 CPU clock toggle**~~ *(Dropped — keeping authentic `6.000 MHz` 80186 timing)*
 - [x] ~~**Earlier M1001 BIOS revisions**~~ *(Unavailable — earlier v1.0 / v1.3 / v1.5 M1001 BIOS dumps could not be found)*
 
@@ -25,7 +25,7 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 ## DE10-Nano MiSTer FPGA Bring-Up
 
 - [ ] **Quartus Prime 17.0.2 `.rbf` build & resource check**
-  - Compile [`Mindset.qpf`](../Mindset.qpf) in Intel Quartus Prime 17.0.2 and verify clean M10K BRAM inference (~48% utilization with System RAM in DDR3 via [`mindset_ddram.sv`](../rtl/mindset_ddram.sv)) and `28.636363 MHz` timing closure with [`Mindset.sdc`](../Mindset.sdc).
+  - Compile [`Mindset.qpf`](../Mindset.qpf) in Intel Quartus Prime 17.0.2 and verify clean M10K BRAM inference (~59% utilization with System RAM in DDR3 via [`mindset_ddram.sv`](../rtl/mindset_ddram.sv) and 128 KB VRAM) and `28.636363 MHz` timing closure with [`Mindset.sdc`](../Mindset.sdc).
 - [ ] **MiSTer SD-backed NVRAM save/restore**
   - Wire `bk_load` / `bk_save` in [`Mindset.sv`](../Mindset.sv) so System MCU 32-byte NVRAM (and optional Cart 1/2 NVRAM) automatically persist to the MiSTer SD card across power cycles.
 - [ ] **Physical DE10-Nano hardware testing**

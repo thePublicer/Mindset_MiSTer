@@ -1131,7 +1131,7 @@ def test_sasi_standalone_c_boot_and_1410same_sequence(tmp_path):
 
 
 def build_m2_vdp_test_rom(flip_to_b000: bool, query_syscpu: bool = False) -> bytes:
-    """Build a 64 KB BIOS ROM (0xF0000-0xFFFFF) exercising 512 KB RAM, 64 KB VRAM dual banks,
+    """Build a 64 KB BIOS ROM (0xF0000-0xFFFFF) exercising 512 KB RAM, 128 KB VRAM (0xA0000-0xBFFFF),
     and VDP wreg/rreg 5 bank flipping (plus optional 0x8280 Sys MCU NVRAM query for 70 KB boot.rom).
     """
     rom = bytearray(b"\xFF" * 0x10000)
@@ -1167,13 +1167,16 @@ def build_m2_vdp_test_rom(flip_to_b000: bool, query_syscpu: bool = False) -> byt
         code.extend(bytes([0x26, 0x89, 0x05, 0x33, 0xC0, 0x26, 0x8B, 0x05]))
         out16(port)
 
-    # Probe 64 KB VRAM separation (0xB000:0 = 0x55AA, 0xB800:0 = 0x0000) -> out 0x9004
+    # Probe 128 KB VRAM separation (0xA000:0 = 0xA128, 0xB000:0 = 0x55AA, 0xB800:0 = 0x0000) -> out 0x9004 / 0x900C
     code.extend(bytes([
+        0xB8, 0x00, 0xA0, 0x8E, 0xC0, 0x26, 0xC7, 0x06, 0x00, 0x00, 0x28, 0xA1,
         0xB8, 0x00, 0xB0, 0x8E, 0xC0, 0x26, 0xC7, 0x06, 0x00, 0x00, 0xAA, 0x55,
         0xB8, 0x00, 0xB8, 0x8E, 0xC0, 0x26, 0xC7, 0x06, 0x00, 0x00, 0x00, 0x00,
         0xB8, 0x00, 0xB0, 0x8E, 0xC0, 0x26, 0xA1, 0x00, 0x00,
     ]))
     out16(0x9004)
+    code.extend(bytes([0xB8, 0x00, 0xA0, 0x8E, 0xC0, 0x26, 0xA1, 0x00, 0x00]))
+    out16(0x900C)
 
     # Fill 0xB8000 with solid pal[1] (blue) and 0xB0000 with solid pal[4] (red)
     for seg, fill_word in ((0xB800, 0x1111), (0xB000, 0x4444)):
@@ -1215,11 +1218,11 @@ def build_m2_vdp_test_rom(flip_to_b000: bool, query_syscpu: bool = False) -> byt
     return bytes(rom)
 
 
-def test_mindset2_64k_bios_512k_ram_64k_vram(tmp_path):
+def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
     """Verify Vmindset_top with 64 KB Mindset II BIOS (--rom-lo/hi and 70 KB boot.rom),
-    512 KB RAM, 64 KB VRAM bank flipping via VDP reg 5, and --m1001 override.
+    512 KB RAM, 128 KB VRAM (0xA0000-0xBFFFF) + VDP reg 5 bank flipping, and --m1001 override.
     """
-    # 1) Split 32 KB lo/hi EPROMs -> Auto Mindset II profile (512 KB RAM, 64 KB VRAM), Bank 1 (0xB8000 = blue)
+    # 1) Split 32 KB lo/hi EPROMs -> Auto Mindset II profile (512 KB RAM, 128 KB VRAM), Bank 1 (0xB8000 = blue)
     m2_hi_bank = build_m2_vdp_test_rom(flip_to_b000=False)
     lo_path = tmp_path / "m2_lo.bin"
     hi_path = tmp_path / "m2_hi.bin"
@@ -1240,9 +1243,9 @@ def test_mindset2_64k_bios_512k_ram_64k_vram(tmp_path):
         text=True,
         check=True,
     )
-    assert "BIOS: 64 KB (Mindset II, 0xF0000-0xFFFFF) | 512 KB RAM, 64 KB VRAM" in res1.stdout, res1.stdout
+    assert "BIOS: 64 KB (Mindset II, 0xF0000-0xFFFFF) | 512 KB RAM, 128 KB VRAM" in res1.stdout, res1.stdout
     assert "halted=1" in res1.stdout, res1.stdout
-    for exp in ("IO WR [9000] = A512", "IO WR [9002] = B512", "IO WR [9004] = 55AA", "IO WR [9006] = 0880", "IO WR [900A] = 210B"):
+    for exp in ("IO WR [9000] = A512", "IO WR [9002] = B512", "IO WR [9004] = 55AA", "IO WR [900C] = A128", "IO WR [9006] = 0880", "IO WR [900A] = 210B"):
         assert exp in res1.stdout, res1.stdout
     img1 = Image.open(png_b800)
     assert img1.getpixel((100, 100)) == (0, 0, rgb3_to_8(5))
@@ -1270,15 +1273,16 @@ def test_mindset2_64k_bios_512k_ram_64k_vram(tmp_path):
         text=True,
         check=True,
     )
-    assert "BIOS: 64 KB (Mindset II, 0xF0000-0xFFFFF) | 512 KB RAM, 64 KB VRAM" in res2.stdout, res2.stdout
+    assert "BIOS: 64 KB (Mindset II, 0xF0000-0xFFFFF) | 512 KB RAM, 128 KB VRAM" in res2.stdout, res2.stdout
     assert "halted=1" in res2.stdout, res2.stdout
     assert "IO WR [9006] = 0080" in res2.stdout, res2.stdout
     assert "IO WR [9008] = 0034" in res2.stdout, res2.stdout
     assert "IO WR [900A] = 210B" in res2.stdout, res2.stdout
+    assert "IO WR [900C] = A128" in res2.stdout, res2.stdout
     img2 = Image.open(png_b000)
     assert img2.getpixel((100, 100)) == (rgb3_to_8(6), 0, 0)
 
-    # 3) --m1001 override forces 256 KB RAM + 32 KB VRAM -> 0x40000 and 0xB0000 read 0xFFFF
+    # 3) --m1001 override forces 256 KB RAM + 32 KB VRAM -> 0x40000, 0xA0000, and 0xB0000 read 0xFFFF
     bios64k_path = tmp_path / "m2_64k.bin"
     bios64k_path.write_bytes(m2_hi_bank)
     res3 = subprocess.run(
@@ -1296,5 +1300,5 @@ def test_mindset2_64k_bios_512k_ram_64k_vram(tmp_path):
     )
     assert "BIOS: 64 KB (Mindset II, 0xF0000-0xFFFFF) | 256 KB RAM, 32 KB VRAM" in res3.stdout, res3.stdout
     assert "halted=1" in res3.stdout, res3.stdout
-    for exp in ("IO WR [9000] = FFFF", "IO WR [9002] = FFFF", "IO WR [9004] = FFFF"):
+    for exp in ("IO WR [9000] = FFFF", "IO WR [9002] = FFFF", "IO WR [9004] = FFFF", "IO WR [900C] = FFFF"):
         assert exp in res3.stdout, res3.stdout

@@ -3,9 +3,9 @@
 //  Supports:
 //    --bios <file>             Load 32/64 KB flat BIOS or 38/70 KB boot.rom
 //    --rom-lo <lo> --rom-hi <hi> Load interleaved 16/32 KB lo/hi BIOS ROMs
-//    --mindset2 | --m1001      Force Mindset II (512K RAM/64K VRAM) or M1001 (256K/32K)
+//    --mindset2 | --m1001      Force Mindset II (512K RAM/128K VRAM) or M1001 (256K/32K)
 //    --ram-kb <256|512>        Override System RAM size (default: auto by BIOS)
-//    --vram-kb <32|64>         Override Video RAM size (default: auto by BIOS)
+//    --vram-kb <32|128>        Override Video RAM size (default: auto by BIOS)
 //    --cycles <N>              Run up to N clock cycles (default: 100000)
 //    --frames <N>              Stop after N completed video frames
 //    --stop-on-hlt             Stop as soon as CPU executes HLT
@@ -456,7 +456,7 @@ int main(int argc, char **argv) {
     bool sys_nvram_en = true;
     bool boot_to_setup = false;
     uint8_t ram_cfg = 0;  // 0=Auto by BIOS, 1=256 KB, 2=512 KB
-    uint8_t vram_cfg = 0; // 0=Auto by BIOS, 1=32 KB, 2=64 KB
+    uint8_t vram_cfg = 0; // 0=Auto by BIOS, 1=32 KB, 2=128 KB
     std::string screenshot_path;
     std::string wav_path;
     std::string trace_path;
@@ -554,10 +554,10 @@ int main(int argc, char **argv) {
             int kb = std::atoi(val.c_str());
             if (kb == 32) {
                 vram_cfg = 1;
-            } else if (kb == 64) {
+            } else if (kb == 128) {
                 vram_cfg = 2;
             } else {
-                std::cerr << "Error: invalid --vram-kb value '" << val << "' (must be 32 or 64)\n";
+                std::cerr << "Error: invalid --vram-kb value '" << val << "' (must be 32 or 128)\n";
                 return 1;
             }
         } else if (arg == "--floppy-a") {
@@ -679,7 +679,7 @@ int main(int argc, char **argv) {
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: Vmindset_top [--bios <32k|38k|64k|70k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
-                      << "                    [--mindset2 | --m1001] [--ram-kb <256|512>] [--vram-kb <32|64>]\n"
+                      << "                    [--mindset2 | --m1001] [--ram-kb <256|512>] [--vram-kb <32|128>]\n"
                       << "                    [--nvram <sys.nvram>] [--setup | --sys-config] [--power-fail]\n"
                       << "                    [--floppy-a <img.dsk> [--floppy-a-ro]] [--floppy-b <img.dsk> [--floppy-b-ro]]\n"
                       << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
@@ -763,7 +763,7 @@ int main(int argc, char **argv) {
 
     const bool bios_is_64k = (bios_data.size() > 0x9800ULL);
     const int eff_ram_kb = (ram_cfg == 0) ? (bios_is_64k ? 512 : 256) : ((ram_cfg == 2) ? 512 : 256);
-    const int eff_vram_kb = (vram_cfg == 0) ? (bios_is_64k ? 64 : 32) : ((vram_cfg == 2) ? 64 : 32);
+    const int eff_vram_kb = (vram_cfg == 0) ? (bios_is_64k ? 128 : 32) : ((vram_cfg == 2) ? 128 : 32);
     if (!bios_data.empty()) {
         const size_t rst_ofs = (bios_data.size() >= 0x10000ULL) ? 0xFFF0ULL
                              : ((bios_data.size() >= 0x8000ULL) ? 0x7FF0ULL : 0ULL);
@@ -1182,7 +1182,7 @@ int main(int argc, char **argv) {
 #ifdef USE_IMGUI
         ui.bios_64k        = (top.dbg_bios_64k != 0);
         ui.ram_kb          = (ram_cfg == 0) ? (ui.bios_64k ? 512 : 256) : ((ram_cfg == 2) ? 512 : 256);
-        ui.vram_kb         = (vram_cfg == 0) ? (ui.bios_64k ? 64 : 32) : ((vram_cfg == 2) ? 64 : 32);
+        ui.vram_kb         = (vram_cfg == 0) ? (ui.bios_64k ? 128 : 32) : ((vram_cfg == 2) ? 128 : 32);
         ui.paused          = sim_paused;
         ui.cycles          = cycles;
         ui.frames          = frames_done;

@@ -56,7 +56,7 @@ localparam CONF_STR = {
 	"F5,ROMBIN,Load Cart 2 (Right):;",
 	"-;",
 	"P1,Hardware;",
-	"P1O[17:16],Machine Profile,Auto (by BIOS),M1001 (256K/32K),Mindset II (512K/64K),512K RAM / 32K VRAM;",
+	"P1O[17:16],Machine Profile,Auto (by BIOS),M1001 (256K/32K),Mindset II (512K/128K),512K RAM / 32K VRAM;",
 	"P1O[2],Stereo Sound Module,Disabled,Enabled;",
 	"P1O[7],RS-232 Serial Module,Disabled,Enabled;",
 	"P1O[14],SASI Hard Disk,Disabled,Enabled;",
@@ -165,7 +165,7 @@ reg [1:0] vram_cfg;
 always @(*) begin
 	case (status[17:16])
 		2'd1:    begin ram_cfg = 2'd1; vram_cfg = 2'd1; end // M1001 (256K/32K)
-		2'd2:    begin ram_cfg = 2'd2; vram_cfg = 2'd2; end // Mindset II (512K/64K)
+		2'd2:    begin ram_cfg = 2'd2; vram_cfg = 2'd2; end // Mindset II (512K/128K)
 		2'd3:    begin ram_cfg = 2'd2; vram_cfg = 2'd1; end // 512K RAM / 32K VRAM
 		default: begin ram_cfg = 2'd0; vram_cfg = 2'd0; end // Auto (by BIOS)
 	endcase

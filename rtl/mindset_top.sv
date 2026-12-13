@@ -14,7 +14,7 @@
 //    - Unified multi-master Memory arbiter (DMA > GCP > CPU) & I/O arbiter (DMA > CPU)
 //    - Mindset memory map:
 //        0x00000 - 0x7FFFF : 256/512 KB System RAM (BRAM or MiSTer DDR3)
-//        0xB0000 - 0xBFFFF :  32/64 KB Dual-Port VRAM (BRAM)
+//        0xA0000 - 0xBFFFF : 32/128 KB Dual-Port VRAM (BRAM)
 //        0xF0000 - 0xFFFFF :  32/64 KB BIOS ROM (BRAM, loaded via ioctl)
 //    - Progressive 752x480 @ 59.94 Hz (640x400 active window) video timing
 //============================================================================
@@ -54,7 +54,7 @@ module mindset_top #(
     input  logic [1:0]  cart_nvram_en,
     input  logic        sys_nvram_en,   // 1 = battery-backed System MCU NVRAM/RTC (skip Power Fail)
     input  logic [1:0]  ram_cfg,        // 0=Auto by BIOS, 1=256 KB, 2=512 KB
-    input  logic [1:0]  vram_cfg,       // 0=Auto by BIOS, 1=32 KB, 2=64 KB
+    input  logic [1:0]  vram_cfg,       // 0=Auto by BIOS, 1=32 KB, 2=128 KB
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [64:0] rtc,            // MiSTer hps_io BCD RTC ([64]=toggle, [55:0]=dow..sec)
     /* verilator lint_on UNUSEDSIGNAL */
@@ -503,7 +503,7 @@ module mindset_top #(
     //   0x00000 - 0x7FFFF : 256/512 KB System RAM (BRAM or external DDR3)
     //   0x80000 - 0x8FFFF :  64 KB Front Cart 1 ROM / NVRAM (Left slot)
     //   0x90000 - 0x9FFFF :   4 KB Front Cart 1 Hybrid NVRAM (mirrored in 64 KB)
-    //   0xB0000 - 0xBFFFF :  32/64 KB Video RAM (dual-port, VDP wreg 5 [11] selects bank)
+    //   0xA0000 - 0xBFFFF : 32/128 KB Video RAM (dual-port, VDP wreg 5 [11] selects bank)
     //   0xC0000 - 0xCFFFF :  32 KB Front Cart 2 ROM / NVRAM (Right slot, mirrored)
     //   0xD0000 - 0xDFFFF :   4 KB Front Cart 2 Hybrid NVRAM (mirrored in 64 KB)
     //   0xF0000 - 0xFFFFF :  32/64 KB BIOS ROM (auto-sized from ioctl_index == 0)
@@ -521,9 +521,9 @@ module mindset_top #(
     assign dbg_bios_64k = bios_is_64k;
 
     logic eff_ram_512k;
-    logic eff_vram_64k;
-    assign eff_ram_512k = (ram_cfg == 2'd0)  ? bios_is_64k : (ram_cfg == 2'd2);
-    assign eff_vram_64k = (vram_cfg == 2'd0) ? bios_is_64k : (vram_cfg == 2'd2);
+    logic eff_vram_128k;
+    assign eff_ram_512k  = (ram_cfg == 2'd0)  ? bios_is_64k : (ram_cfg == 2'd2);
+    assign eff_vram_128k = (vram_cfg == 2'd0) ? bios_is_64k : (vram_cfg == 2'd2);
 
     logic sel_ram;
     logic sel_vram;
@@ -535,10 +535,10 @@ module mindset_top #(
     logic cart1_loaded;
     logic cart2_loaded;
 
-    assign sel_ram      = eff_ram_512k ? (mem_addr[19] == 1'b0)    : (mem_addr[19:18] == 2'b00);
+    assign sel_ram      = eff_ram_512k  ? (mem_addr[19] == 1'b0)       : (mem_addr[19:18] == 2'b00);
     assign sel_cart1    = (mem_addr[19:16] == 4'h8) && (cart1_loaded || cart_nvram_en[0]);
     assign sel_cart1_nv = (mem_addr[19:16] == 4'h9) && (cart1_loaded && cart_nvram_en[0]);
-    assign sel_vram     = eff_vram_64k ? (mem_addr[19:16] == 4'hB) : (mem_addr[19:15] == 5'b10111);
+    assign sel_vram     = eff_vram_128k ? (mem_addr[19:17] == 3'b101)  : (mem_addr[19:15] == 5'b10111);
     assign sel_cart2    = (mem_addr[19:16] == 4'hC) && (cart2_loaded || cart_nvram_en[1]);
     assign sel_cart2_nv = (mem_addr[19:16] == 4'hD) && (cart2_loaded && cart_nvram_en[1]);
     assign sel_rom      = bios_is_64k  ? (mem_addr[19:16] == 4'hF) : (mem_addr[19:15] == 5'b11111);
@@ -580,27 +580,27 @@ module mindset_top #(
         end
     endgenerate
 
-    // 32/64 KB Dual-Port Video RAM (Port A: CPU/DMA/GCP, Port B: VDP scanout)
-    logic [7:0]  vram_lo [0:32767];
-    logic [7:0]  vram_hi [0:32767];
+    // 32/128 KB Dual-Port Video RAM (Port A: CPU/DMA/GCP, Port B: VDP scanout)
+    logic [7:0]  vram_lo [0:65535];
+    logic [7:0]  vram_hi [0:65535];
     logic [7:0]  vram_q_lo, vram_q_hi;
     logic [13:0] vdp_vram_addr;
     logic        vdp_vram_bank_hi;
-    logic [14:0] vdp_vram_addr_full;
+    logic [15:0] vdp_vram_addr_full;
     logic [15:0] vdp_vram_data;
 
-    assign vdp_vram_addr_full = {eff_vram_64k ? vdp_vram_bank_hi : 1'b1, vdp_vram_addr};
+    assign vdp_vram_addr_full = {1'b1, eff_vram_128k ? vdp_vram_bank_hi : 1'b1, vdp_vram_addr};
 
     always_ff @(posedge clk_sys) begin
         if (mem_access && sel_vram && mem_wr_en && mem_bytesel[0])
-            vram_lo[mem_addr[15:1]] <= mem_wdata[7:0];
-        vram_q_lo <= vram_lo[mem_addr[15:1]];
+            vram_lo[mem_addr[16:1]] <= mem_wdata[7:0];
+        vram_q_lo <= vram_lo[mem_addr[16:1]];
     end
 
     always_ff @(posedge clk_sys) begin
         if (mem_access && sel_vram && mem_wr_en && mem_bytesel[1])
-            vram_hi[mem_addr[15:1]] <= mem_wdata[15:8];
-        vram_q_hi <= vram_hi[mem_addr[15:1]];
+            vram_hi[mem_addr[16:1]] <= mem_wdata[15:8];
+        vram_q_hi <= vram_hi[mem_addr[16:1]];
     end
 
     always_ff @(posedge clk_sys) begin

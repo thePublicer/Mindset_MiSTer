@@ -54,7 +54,7 @@ open("boot.rom", "wb").write(out)
 - **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
 - **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images, e.g. Mindset Hard Disk BIOS v1.02)
 - **Hardware** *(optional expansion modules default to Disabled; System NVRAM defaults to Battery / Auto-Boot)*:
-  - Machine Profile (`Auto (by BIOS)` / `M1001 (256K/32K)` / `Mindset II (512K/64K)` / `512K RAM / 32K VRAM`) — auto-selects 512 KB RAM / 64 KB VRAM for 64 KB BIOSes or 256 KB / 32 KB for 32 KB BIOSes unless overridden
+  - Machine Profile (`Auto (by BIOS)` / `M1001 (256K/32K)` / `Mindset II (512K/128K)` / `512K RAM / 32K VRAM`) — auto-selects 512 KB RAM / 128 KB VRAM for 64 KB BIOSes or 256 KB / 32 KB for 32 KB BIOSes unless overridden
   - Stereo Sound Module (`Disabled` / `Enabled`)
   - RS-232 Serial Module (`Disabled` / `Enabled`)
   - SASI Hard Disk (`Disabled` / `Enabled`)

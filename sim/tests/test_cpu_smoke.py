@@ -1262,7 +1262,7 @@ async def test_system_nvram_and_rtc(dut):
 
 
 def build_mindset2_probe_rom() -> bytes:
-    """Build a 64 KB BIOS ROM (0xF0000-0xFFFFF) probing 64K ROM, 512K RAM, and 64K VRAM."""
+    """Build a 64 KB BIOS ROM (0xF0000-0xFFFFF) probing 64K ROM, 512K RAM, and 128K VRAM."""
     rom = bytearray(b"\xFF" * 0x10000)
 
     def out16(buf: bytearray, port: int, reg_load: bytes | None = None):
@@ -1292,17 +1292,14 @@ def build_mindset2_probe_rom() -> bytes:
         code.extend(bytes([0x33, 0xC0, 0x26, 0x8B, 0x05]))                               # xor ax, ax; mov ax, es:[di]
         out16(code, port)
 
-    # Probe 64 KB VRAM (matching Mindset II BIOS F000:613C: 0xB000:0=0x55AA, 0xB800:0=0x0000)
-    code.extend(bytes([0xB8, 0x00, 0xB0, 0x8E, 0xC0]))                                   # mov ax, 0xB000; mov es, ax
-    code.extend(bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0xAA, 0x55]))                       # mov word es:[0], 0x55AA
-    code.extend(bytes([0xB8, 0x00, 0xB8, 0x8E, 0xC0]))                                   # mov ax, 0xB800; mov es, ax
-    code.extend(bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0x00, 0x00]))                       # mov word es:[0], 0x0000
-    code.extend(bytes([0xB8, 0x00, 0xB0, 0x8E, 0xC0]))                                   # mov ax, 0xB000; mov es, ax
-    code.extend(bytes([0x26, 0xA1, 0x00, 0x00]))                                         # mov ax, es:[0]
-    out16(code, 0x900A)
-    code.extend(bytes([0xB8, 0x00, 0xB8, 0x8E, 0xC0]))                                   # mov ax, 0xB800; mov es, ax
-    code.extend(bytes([0x26, 0xA1, 0x00, 0x00]))                                         # mov ax, es:[0]
-    out16(code, 0x900C)
+    # Probe 128 KB VRAM across all 4x 32 KB pages (0xA000, 0xA800, 0xB000, 0xB800)
+    for seg, pat in ((0xA000, 0xA003), (0xA800, 0xA802), (0xB000, 0x55AA), (0xB800, 0x0000)):
+        code.extend(bytes([0xB8]) + struct.pack("<H", seg) + bytes([0x8E, 0xC0]))        # mov es, seg
+        code.extend(bytes([0x26, 0xC7, 0x06, 0x00, 0x00]) + struct.pack("<H", pat))      # mov word es:[0], pat
+    for seg, port in ((0xB000, 0x900A), (0xB800, 0x900C), (0xA800, 0x900E), (0xA000, 0x9010)):
+        code.extend(bytes([0xB8]) + struct.pack("<H", seg) + bytes([0x8E, 0xC0]))        # mov es, seg
+        code.extend(bytes([0x26, 0xA1, 0x00, 0x00]))                                     # mov ax, es:[0]
+        out16(code, port)
 
     code.append(0xF4)  # hlt
     assert len(code) <= 0x100
@@ -1314,8 +1311,8 @@ def build_mindset2_probe_rom() -> bytes:
 
 
 @cocotb.test()
-async def test_mindset2_64k_bios_512k_ram_64k_vram(dut):
-    """Verify 64 KB Mindset II BIOS auto-detects 512 KB RAM + 64 KB VRAM and M1001 override works."""
+async def test_mindset2_64k_bios_512k_ram_128k_vram(dut):
+    """Verify 64 KB Mindset II BIOS auto-detects 512 KB RAM + 128 KB VRAM and M1001 override works."""
     cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
 
     rom = build_mindset2_probe_rom()
@@ -1331,7 +1328,7 @@ async def test_mindset2_64k_bios_512k_ram_64k_vram(dut):
                 return io_writes
         raise AssertionError(f"Mindset II probe ROM did not halt; io_writes={io_writes}")
 
-    # 1) Auto profile: 64 KB BIOS -> dbg_bios_64k=1, 512 KB RAM, 64 KB VRAM
+    # 1) Auto profile: 64 KB BIOS -> dbg_bios_64k=1, 512 KB RAM, 128 KB VRAM (0xA0000-0xBFFFF)
     await load_rom_and_boot(dut, rom, ranges, ram_cfg=0, vram_cfg=0)
     assert int(dut.dbg_bios_64k.value) == 1
     w1 = await run_and_collect()
@@ -1343,12 +1340,14 @@ async def test_mindset2_64k_bios_512k_ram_64k_vram(dut):
         0x9008: 0x512A,
         0x900A: 0x55AA,
         0x900C: 0x0000,
+        0x900E: 0xA802,
+        0x9010: 0xA003,
     }
     for port, exp in exp1.items():
         got = w1.get(port)
         assert got == exp, f"Auto mode port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
 
-    # 2) Explicit M1001 override (256K RAM / 32K VRAM): >256K and 0xB0000 read open-bus 0xFFFF
+    # 2) Explicit M1001 override (256K RAM / 32K VRAM): >256K and 0xA0000..0xB7FFF read open-bus 0xFFFF
     dut.ram_cfg.value = 1
     dut.vram_cfg.value = 1
     dut.reset.value = 1
@@ -1364,6 +1363,8 @@ async def test_mindset2_64k_bios_512k_ram_64k_vram(dut):
         0x9008: 0xFFFF,
         0x900A: 0xFFFF,
         0x900C: 0x0000,
+        0x900E: 0xFFFF,
+        0x9010: 0xFFFF,
     }
     for port, exp in exp2.items():
         got = w2.get(port)

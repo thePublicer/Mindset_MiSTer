@@ -29,7 +29,7 @@ module mindset_vdp (
     output logic [15:0] io_rdata,
     output logic        io_ack,
 
-    // Dedicated Port B read access to 32 KB VRAM bank (16K x 16-bit) + Mindset II 64 KB bank select
+    // Dedicated Port B read access to 32 KB VRAM bank (16K x 16-bit) + Mindset II 128 KB VRAM bank select
     output logic [13:0] vram_addr,
     output logic        vram_bank_hi,
     input  logic [15:0] vram_rdata,

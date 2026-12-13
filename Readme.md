@@ -16,12 +16,12 @@ MiSTer FPGA port of the **1984 Mindset M1001 & 1986 Mindset II (M1500)** Persona
 
 ## Project Status
 
-**Current stage:** Core RTL supports both **M1001 (`256 KB` RAM / `32 KB` VRAM / `32 KB` BIOS v1.7)** and **Mindset II (`512 KB` DE10-Nano DDR3 RAM / `64 KB` dual-bank VRAM / `64 KB` BIOS v2.10)** and is **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, SASI hard disk, ROM/NVRAM cartridges, battery-backed System NVRAM/RTC, RS-232 TCP/loopback serial, keyboard, mouse, and joystick), with **50 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
+**Current stage:** Core RTL supports both **M1001 (`256 KB` RAM / `32 KB` VRAM / `32 KB` BIOS v1.7)** and **Mindset II (`512 KB` DE10-Nano DDR3 RAM / `128 KB` VRAM / `64 KB` BIOS v2.10)** and is **playable in real-time Verilator SDL2 simulation** (video, audio, floppy, SASI hard disk, ROM/NVRAM cartridges, battery-backed System NVRAM/RTC, RS-232 TCP/loopback serial, keyboard, mouse, and joystick), with **50 automated tests** passing across Linux, macOS, and Windows CI. Hardware synthesis and verification on a physical **DE10-Nano MiSTer FPGA** are the next milestone.
 
 | Area | Status | Notes |
 | --- | :---: | --- |
 | **80186 CPU & Integrated PCB** | Verified (Sim) | Full `s80x86` 80186 ISA + PCB timers/PIC/DMA (incl. unsynchronized DMA bus hold); authentic `6.000 MHz` pacing passes M1001 v1.7 & Mindset II v2.10 **System Timer Test** |
-| **VDP & GCP Graphics Blitter** | Verified (Sim) | All native 200/400-line & IBM-interleaved modes, `32/64 KB` dual-bank VRAM (`wreg=5` `[11]` flip), 16×9-bit palette, bit-shifted ROP blitter, optional NTSC composite preview |
+| **VDP & GCP Graphics Blitter** | Verified (Sim) | All native 200/400-line & IBM-interleaved modes, `32/128 KB` VRAM (`0xA0000–0xBFFFF`, `wreg=5` `[11]` flip), 16×9-bit palette, bit-shifted ROP blitter, optional NTSC composite preview |
 | **Memory (`256/512 KB` System RAM)** | Verified (Sim) | Auto-sized M1001 (`256 KB`) & Mindset II (`512 KB`), mapped to DE10-Nano HPS DDR3 (`0x3000_0000`) via [`mindset_ddram.sv`](rtl/mindset_ddram.sv) |
 | **Sound (`i8042` + Stereo Module)** | Verified (Sim) | Exact `12.000 MHz` Sound MCU clock, 4-voice TDM synthesis, multiplier-free 4-pole analog reconstruction LPF (`375 kHz`) |
 | **System & Input MCUs** | Verified (Sim) | System `i8042` (`7.159 MHz`, battery-backed 32-byte NVRAM + live BCD RTC auto-boot) & Keyboard `i8749` (`6.000 MHz`); full PS/2 keyboard, mouse & joystick |
@@ -29,7 +29,7 @@ MiSTer FPGA port of the **1984 Mindset M1001 & 1986 Mindset II (M1500)** Persona
 | **SASI Hard Disk (Xebec S1410A)** | Verified (Sim) | Slot 2 (`0x8100–0x813F`, ID `0xEF`) on MiSTer `VD2` (`C:`): full Xebec `104683D` command set, auto-detects 10 MB ST-412, 20 MB HH-725 & 57 MB drives; DMA1 R/W + write-back |
 | **Front Cartridge Slots (Cart 1 & 2)** | Verified (Sim) | Left (`0x80000`, 64 KB) & Right (`0xC0000`, 32 KB) ROM / persistent pure NVRAM + 4 KB hybrid NVRAM (`0x90000`/`0xD0000`), incl. Mindset Hard Disk BIOS v1.02 |
 | **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC trap (`0x0000–0x7FFF`), Slot 1 INS8250 RS-232 wired to 80186 `INT0`, plus simulator TCP (`--rs232-tcp`) & loopback (`--rs232-loopback`) bridge |
-| **Software Tested (Sim)** | Working | **M1001 v1.7** + **Hard Disk BIOS v1.02** (`C:` boot), **Mindset II v2.10** (`512 KB` RAM / `64 KB` VRAM / built-in SASI `C:` boot), **MS-DOS**, **Mindset GW-BASIC**, **Vyper**, and **Odesta Chess 7.0** |
+| **Software Tested (Sim)** | Working | **M1001 v1.7** + **Hard Disk BIOS v1.02** (`C:` boot), **Mindset II v2.10** (`512 KB` RAM / `128 KB` VRAM / built-in SASI `C:` boot), **MS-DOS**, **Mindset GW-BASIC**, **Vyper**, and **Odesta Chess 7.0** |
 | **Automated CI Suite** | Passing | `Verilator -Wall` lint + **39 `cocotb`** unit/system tests + **11 `pytest`** end-to-end tests on Linux, macOS & Windows |
 | **DE10-Nano MiSTer Build** | Pending | Quartus Prime 17.0.2 `.rbf` compilation, timing closure, and physical MiSTer FPGA hardware testing |
 
@@ -59,7 +59,7 @@ make -C sim clean && make -C sim sim TRACE=0
 
 | Guide | Contents |
 | --- | --- |
-| [**Hardware Architecture**](docs/ARCHITECTURE.md) | 80186 CPU & PCB, DDR3 System RAM adapter, VDP (32/64 KB VRAM) & GCP blitter, `i8042`/`i8749` MCUs, storage/expansion slots, clocks, and memory map |
+| [**Hardware Architecture**](docs/ARCHITECTURE.md) | 80186 CPU & PCB, DDR3 System RAM adapter, VDP (32/128 KB VRAM) & GCP blitter, `i8042`/`i8749` MCUs, storage/expansion slots, clocks, and memory map |
 | [**ROMs, MiSTer OSD & Storage**](docs/ROM_AND_STORAGE.md) | 38 KB M1001 & 70 KB Mindset II `boot.rom` assembly, MiSTer OSD options (incl. Machine Profile), SASI Hard Disk (`C:`) image creation & `FDISK`/`HFORMAT` guide, and NVRAM/RTC |
 | [**Simulator, Controls & Testing**](docs/SIMULATOR.md) | Linux/macOS/Windows setup, interactive SDL2 GUI, System Config access (`F11` / `Alt+F11` / `Ctrl+Shift+B` / `--setup`), full CLI reference (`--mindset2`/`--m1001`), hotkeys, and automated test suite |
 | [**Project TODO & Roadmap**](docs/todo.md) | Completed Mindset II & standalone `C:` boot milestones plus remaining DE10-Nano Quartus, MiSTer SD NVRAM, and software verification checklist |
