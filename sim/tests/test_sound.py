@@ -2,7 +2,7 @@
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge
+from cocotb.triggers import ClockCycles, RisingEdge
 
 
 def to_s16(v: int) -> int:
@@ -125,21 +125,30 @@ async def test_sound_mono_stereo_and_module_id(dut):
                 return
         raise AssertionError("Timeout waiting for stereo sound MCU")
 
-    # Program Left: wave=0xC0 (+64), vol=0x80 (128) -> +64 * 128 = +8192
+    # Program Left: wave=0xC0 (+64), vol=0x80 (128) -> +64 * 128 = +8192 while Right stays silent (0)
     await write_ob(a0=0, val=0xC0)
     await write_ob(a0=1, val=0x80)
-    # Program Right: wave=0x40 (-64), vol=0xFF (255) -> -64 * 255 = -16320
-    await write_st(a0=0, val=0x40)
-    await write_st(a0=1, val=0xFF)
 
-    # Allow 4-pole reconstruction LPF (ce_12m / 32, alpha=1/32) to settle (~650 ticks = 20800 clks)
-    for _ in range(21000):
+    # Settle boxcar + 6th-order Butterworth SVF (ce_12m / 64 = 187.5 kHz -> 100 ticks = 6400 clks = 0.533 ms)
+    for _ in range(6400):
         await RisingEdge(dut.clk)
 
     al = to_s16(int(dut.audio_l.value))
     ar = to_s16(int(dut.audio_r.value))
-    assert abs(al - 8192) <= 4, f"Expected audio_l~8192, got {al}"
-    assert abs(ar - (-16320)) <= 4, f"Expected audio_r~-16320, got {ar}"
+    # Over 0.533 ms, 14.6 Hz DC blocker retains ~95.2% (~+7800); Right must have zero crosstalk
+    assert 7400 <= al <= 8220, f"Expected audio_l~7800 (+8192 step), got {al}"
+    assert ar == 0, f"Expected silent Right channel (zero crosstalk), got {ar}"
+
+    # Program Right: wave=0x40 (-64), vol=0xFF (255) -> -64 * 255 = -16320
+    await write_st(a0=0, val=0x40)
+    await write_st(a0=1, val=0xFF)
+    for _ in range(6400):
+        await RisingEdge(dut.clk)
+
+    al = to_s16(int(dut.audio_l.value))
+    ar = to_s16(int(dut.audio_r.value))
+    assert 7000 <= al <= 7900, f"Expected audio_l still active (~7450), got {al}"
+    assert -16400 <= ar <= -14800, f"Expected audio_r~-15540 (-16320 step), got {ar}"
 
     # Disable stereo module -> audio_r mirrors audio_l
     dut.stereo_en.value = 0
@@ -150,15 +159,15 @@ async def test_sound_mono_stereo_and_module_id(dut):
 
 @cocotb.test()
 async def test_sound_tdm_carrier_rejection(dut):
-    """Verify the 4-pole reconstruction LPF suppresses the ~9.6 kHz 4-voice TDM
-    switching carrier by >40 dB while preserving the low-frequency mixed voice sum."""
+    """Verify the boxcar + 6th-order Butterworth SVF suppresses the ~9.6 kHz TDM
+    switching carrier by >40 dB while preserving the mixed voice sum."""
     cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
 
-    # Firmware simulating Mindset's ~9.6 kHz TDM voice loop (~84 mcycles @ 800 kHz = 9.52 kHz):
+    # Firmware simulating Mindset's TDM voice loop (~84 mcycles @ 800 kHz = 9.52 kHz):
     #   Volume P2 = 0xFF (255)
     #   Half-period A (~42 mcycles): P1 = 0xE0 (+96 -> +24480)
     #   Half-period B (~42 mcycles): P1 = 0x40 (-64 -> -16320)
-    #   Expected DC average = (+24480 - 16320) / 2 = +4080, carrier p-p = 40800
+    #   Expected average = (+24480 - 16320) / 2 = +4080, carrier p-p = 40800
     code = [
         0x23, 0xFF,         # 00: MOV A, #0xFF  (2 mc)
         0x3A,               # 02: OUTL P2, A    (2 mc)
@@ -176,19 +185,77 @@ async def test_sound_tdm_carrier_rejection(dut):
     await reset_and_load(dut, {i: b for i, b in enumerate(code)})
     dut.stereo_en.value = 0
 
-    # Settle LPF for ~600 LPF ticks (19200 ce_12m clks)
-    for _ in range(19200):
-        await RisingEdge(dut.clk)
+    # Settle BW6 SVF step response (~250 ticks = 16000 ce_12m clks = 1.33 ms; DC blocker retains ~88%)
+    await ClockCycles(dut.clk, 16000)
 
-    # Measure min/max over ~3 full TDM cycles (~3800 clks)
+    # Measure min/max over 2 full TDM cycles (2 * 84 * 15 = 2520 clks)
     samples = []
-    for _ in range(4000):
+    for _ in range(2520):
         await RisingEdge(dut.clk)
         samples.append(to_s16(int(dut.audio_l.value)))
 
     avg = sum(samples) / len(samples)
     pp = max(samples) - min(samples)
-    # Average must preserve mixed DC level (~4080 within 10%)
-    assert 3700 <= avg <= 4450, f"Unexpected mixed average: {avg:.1f}"
+    # Average preserves mixed level (~4080 * ~0.88 = ~3590)
+    assert 3300 <= avg <= 4000, f"Unexpected mixed average: {avg:.1f}"
     # 9.52 kHz carrier (40800 p-p raw) must be attenuated by >40 dB (<408 p-p)
     assert pp < 400, f"TDM carrier ripple too high: p-p={pp} (min={min(samples)}, max={max(samples)})"
+
+
+@cocotb.test()
+async def test_sound_passband_high_freq_and_dc_blocker(dut):
+    """Verify full audio passband at 2.0 kHz (no high-frequency roll-off) and
+    that the 14.6 Hz AC-coupling DC blocker attenuates static Mode 3 DC offsets."""
+    import math
+
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+
+    # Part A: 2.000 kHz 50% duty square wave (200 mc high, 200 mc low @ 800 kHz mcycles)
+    #   P1 oscillates 0xC0 (+64) / 0x40 (-64) with P2 = 0xFF (255) -> +/-16320 raw
+    code_2k = [
+        0x23, 0xFF,         # 00: MOV A, #0xFF  (2 mc)
+        0x3A,               # 02: OUTL P2, A    (2 mc)
+        # loop (03):
+        0x23, 0xC0,         # 03: MOV A, #0xC0  (2 mc)
+        0x39,               # 05: OUTL P1, A    (2 mc)
+        0xB8, 0x61,         # 06: MOV R0, #97   (2 mc)
+        0xE8, 0x08,         # 08: DJNZ R0, 0x08 (194 mc) -> 200 mc high
+        0x23, 0x40,         # 0A: MOV A, #0x40  (2 mc)
+        0x39,               # 0C: OUTL P1, A    (2 mc)
+        0xB8, 0x60,         # 0D: MOV R0, #96   (2 mc)
+        0xE8, 0x0F,         # 0F: DJNZ R0, 0x0F (192 mc)
+        0x04, 0x03,         # 11: JMP 0x03      (2 mc)  -> 200 mc low (400 mc = 2.0 kHz)
+    ]
+    await reset_and_load(dut, {i: b for i, b in enumerate(code_2k)})
+    dut.stereo_en.value = 0
+
+    await ClockCycles(dut.clk, 12800)
+
+    samples = []
+    for _ in range(6000):  # 1 full period at 2.0 kHz
+        await RisingEdge(dut.clk)
+        samples.append(to_s16(int(dut.audio_l.value)))
+
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples))
+    assert max(samples) > 14000 and min(samples) < -14000, f"2 kHz peak attenuated: min={min(samples)}, max={max(samples)}"
+    assert rms > 11000, f"2 kHz RMS too low ({rms:.1f}); LPF cutoff too low"
+
+    # Part B: Static Mode 3 idle DC offset (-128 * 221 = -28288) decays cleanly via DC blocker
+    code_dc = [
+        0x23, 0x00,         # 00: MOV A, #0x00 (-128)
+        0x39,               # 02: OUTL P1, A
+        0x23, 0xDD,         # 03: MOV A, #0xDD (221 -> -28288)
+        0x3A,               # 05: OUTL P2, A
+        0x04, 0x06,         # 06: JMP 0x06
+    ]
+    await reset_and_load(dut, {i: b for i, b in enumerate(code_dc)})
+    dut.stereo_en.value = 0
+
+    await ClockCycles(dut.clk, 6400)
+    initial_step = to_s16(int(dut.audio_l.value))
+    assert initial_step < -24000, f"Expected initial step near -28288, got {initial_step}"
+
+    # Advance 20 ms (240,000 ce_12m clks ~ 1.83 * tau) -> DC offset decays >75% toward 0
+    await ClockCycles(dut.clk, 240000)
+    settled_dc = to_s16(int(dut.audio_l.value))
+    assert abs(settled_dc) < 6000, f"DC blocker failed to attenuate static offset: {settled_dc}"

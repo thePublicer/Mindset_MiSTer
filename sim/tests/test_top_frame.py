@@ -508,8 +508,114 @@ def test_sound_i8042_full_system_wav(tmp_path):
         assert nframes > 40, f"Expected >40 audio frames, got {nframes}"
         raw = wf.readframes(nframes)
         samples = struct.unpack(f"<{nframes * 2}h", raw)
-        # Last stereo sample should hold the settled 4-pole LPF DAC level (~+8192, ~+8192 in mono fallback)
-        assert abs(samples[-2] - 8192) <= 4 and abs(samples[-1] - 8192) <= 4, f"Unexpected final PCM: {samples[-4:]}"
+        left_pk = max(samples[0::2])
+        # Peak tracks the +8192 step through BW6 SVF (+9.5% overshoot -> ~8870); at ~1.7 ms 14.6 Hz DC blocker holds ~7000 in mono fallback
+        assert 8000 <= left_pk <= 9200, f"Unexpected Left peak PCM: {left_pk}"
+        assert 6700 <= samples[-2] <= 7900 and samples[-1] == samples[-2], f"Unexpected final mono PCM: {samples[-4:]}"
+
+
+def test_sound_stereo_module_full_system_wav(tmp_path):
+    """End-to-end Stereo Sound Module (Slot 0, 0x8080-0x80BF, ID 0x13) verification:
+    System MCU toggles P2[6] (module_id_mode) so s80x86 reads Slot 0 ID 0x13, then
+    programs independent L (+8192) and R (-16320) DAC channels into --wav."""
+    import wave
+
+    # System MCU ROM: poll host writes -> OUTL P2, A (controls module_id_mode = ~P2[6])
+    sys_code = bytes([
+        0xD6, 0x00,         # 00: JNIBF 0x00
+        0x22,               # 02: IN A, DBB
+        0x3A,               # 03: OUTL P2, A
+        0x04, 0x00,         # 04: JMP 0x00
+    ])
+    sys_path = tmp_path / "sys_id.bin"
+    sys_path.write_bytes(sys_code.ljust(2048, b"\x00"))
+
+    # Shared Sound MCU ROM (loaded into both On-board 0x82A0 and Slot 0 0x8080 MCUs)
+    snd_code = bytes([
+        0xD6, 0x00,         # 00: JNIBF 0x00
+        0x22,               # 02: IN A, DBB
+        0x76, 0x08,         # 03: JF1 0x08
+        0x39,               # 05: OUTL P1, A
+        0x04, 0x09,         # 06: JMP 0x09
+        0x3A,               # 08: OUTL P2, A
+        0x02,               # 09: OUT DBB, A
+        0x04, 0x00,         # 0A: JMP 0x00
+    ])
+    snd_path = tmp_path / "snd_stereo.bin"
+    snd_path.write_bytes(snd_code.ljust(2048, b"\x00"))
+
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+
+    def set_sys_p2(val: int):
+        ibf = len(code)
+        code.extend(bytes([0xBA]) + struct.pack("<H", 0x8282))
+        code.extend(bytes([0xEC, 0xA8, 0x02, 0x75, (ibf - (len(code) + 8)) & 0xFF]))
+        code.extend(bytes([0xB0, val, 0xEE]))
+        # Wait briefly so System MCU executes OUTL P2, A
+        code.extend(bytes([0xB9, 0x20, 0x00, 0xE2, 0xFE]))
+
+    def send_snd(base_port: int, a0_off: int, val: int):
+        ibf = len(code)
+        code.extend(bytes([0xBA]) + struct.pack("<H", base_port + 2))
+        code.extend(bytes([0xEC, 0xA8, 0x02, 0x75, (ibf - (len(code) + 8)) & 0xFF]))
+        code.extend(bytes([0xBA]) + struct.pack("<H", base_port + a0_off))
+        code.extend(bytes([0xB0, val, 0xEE]))
+        obf = len(code)
+        code.extend(bytes([0xBA]) + struct.pack("<H", base_port + 2))
+        code.extend(bytes([0xEC, 0xA8, 0x01, 0x74, (obf - (len(code) + 8)) & 0xFF]))
+        code.extend(bytes([0xBA]) + struct.pack("<H", base_port))
+        code.extend(bytes([0xEC]))
+
+    # 1. Enter module_id_mode (P2[6] = 0 -> 0xBF), probe Slot 0 ID at 0x8080 -> log to 0x9100
+    set_sys_p2(0xBF)
+    code.extend(bytes([0xBA, 0x80, 0x80, 0xEC, 0x32, 0xE4]))  # in al, 0x8080; xor ah, ah
+    code.extend(bytes([0xBA, 0x00, 0x91, 0xEF]))              # out 0x9100, ax (expect 0x0013)
+
+    # 2. Exit module_id_mode (P2[6] = 1 -> 0xFF)
+    set_sys_p2(0xFF)
+
+    # 3. Left (on-board 0x82A0): wave=0xC0 (+64), vol=0x80 (128) -> +8192
+    #    Right (Slot 0 0x8080):  wave=0x40 (-64), vol=0xFF (255) -> -16320
+    send_snd(0x82A0, 0, 0xC0)
+    send_snd(0x82A0, 2, 0x80)
+    send_snd(0x8080, 0, 0x40)
+    send_snd(0x8080, 2, 0xFF)
+    code.append(0xF4)
+
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "stereo_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+    wav_path = tmp_path / "stereo_out.wav"
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--sys-rom", str(sys_path),
+            "--snd-rom", str(snd_path),
+            "--stereo",
+            "--cycles", "50000",
+            "--wav", str(wav_path),
+            "--log-io",
+            "--log-snd",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "IO WR [9100] = 0013" in res.stdout, res.stdout
+    assert "SND WR [82A0]" in res.stdout and "SND WR [8080]" in res.stdout, res.stdout
+    assert wav_path.exists()
+
+    with wave.open(str(wav_path), "rb") as wf:
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+        samples = struct.unpack(f"<{nframes * 2}h", raw)
+        assert 6700 <= samples[-2] <= 8200, f"Unexpected stereo Left final PCM: {samples[-4:]}"
+        assert -16400 <= samples[-1] <= -13000, f"Unexpected stereo Right final PCM: {samples[-4:]}"
 
 
 def test_rs232_loopback_and_cart_cli(tmp_path):

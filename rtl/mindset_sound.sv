@@ -7,15 +7,17 @@
 //    - Dual R2R-style multiplying DACs:
 //        P1 = 8-bit waveform (0x80 center), P2 = 8-bit volume (0x00..0xFF)
 //        Signed 16-bit audio = s8(P1 - 0x80) * u8(P2)  [-32640 .. +32385]
-//    - 4-pole analog reconstruction low-pass filter (375 kHz sample rate,
-//        alpha = 1/32 -> ~1.86 kHz pole, -57 dB at the ~9.6 kHz 4-voice
-//        time-division-multiplexed DAC switching carrier)
+//    - 64-tick boxcar anti-aliasing integrator (12 MHz -> 187.5 kHz) +
+//      multiplier-free 6th-order Butterworth SVF reconstruction LPF
+//      (fc ~ 3.58 kHz, -49 dB at ~9.9 kHz TDM carrier, flat passband) +
+//      14.6 Hz AC-coupling DC blocker (removes Mode 3 sawtooth idle DC)
 //============================================================================
 
 `default_nettype none
 
 module mindset_sound #(
-    parameter bit LPF_EN = 1'b1
+    parameter bit LPF_EN      = 1'b1,
+    parameter bit DC_BLOCK_EN = 1'b1
 ) (
     input  logic        clk,
     input  logic        reset,
@@ -202,67 +204,163 @@ module mindset_sound #(
     assign st_prod   = st_wave_s * st_vol_s;
 
     // -------------------------------------------------------------------------
-    // 4-Pole Analog Reconstruction Low-Pass Filter (Multiplier-Free)
-    //   Sample tick: ce_12m / 32 = 375.0 kHz (well above 9.6 kHz TDM carrier)
-    //   Each pole:   y <= y + ((x - y) >>> 5)  (alpha = 1/32 -> fc ~ 1865 Hz)
-    //   4 cascaded poles suppress the ~9.6 kHz 4-voice TDM carrier by ~57 dB
-    //   while keeping musical audio (50 Hz - 1.5 kHz) clean and warm.
-    //   Fixed-point Q16.10 stored in 28-bit signed registers (2 guard bits).
+    // 64-Tick Boxcar Integrator (12 MHz -> 187.5 kHz) + Pipelined 6th-Order
+    // Multiplier-Free Butterworth SVF (fc ~ 3.58 kHz) + 14.6 Hz DC Blocker
+    //   - Boxcar averages every 64 ce_12m ticks (no high-frequency TDM aliasing)
+    //     and scales exact 64x sum into Q19.10 (29-bit signed: <<< 4).
+    //   - 3 cascaded Chamberlin SVF biquads (f = 1/8 = >>> 3) preserve the full
+    //     Mindset 0-3.5 kHz audio band while rejecting the ~9.9 kHz 4-voice TDM
+    //     carrier by ~49 dB (~-39 dB at ~8.2 kHz Mode 2 carrier).
+    //   - 1st-order high-pass DC blocker (alpha = 2^-11 in 40-bit Q19.21) removes
+    //     static DC offset from Mode 3 sawtooth idle voices cleanly without pop.
     // -------------------------------------------------------------------------
-    logic [4:0] lpf_div;
+    logic [5:0] lpf_div;
     logic       ce_lpf;
     always_ff @(posedge clk) begin
         if (reset)
-            lpf_div <= 5'd0;
+            lpf_div <= 6'd0;
         else if (ce_12m)
-            lpf_div <= lpf_div + 5'd1;
+            lpf_div <= lpf_div + 6'd1;
     end
-    assign ce_lpf = ce_12m && (lpf_div == 5'd31);
+    assign ce_lpf = ce_12m && (lpf_div == 6'd63);
+
+    logic signed [21:0] ob_acc, st_acc;
+    logic signed [21:0] ob_acc_next, st_acc_next;
+    assign ob_acc_next = ob_acc + $signed({{6{ob_prod[15]}}, ob_prod[15:0]});
+    assign st_acc_next = st_acc + $signed({{6{st_prod[15]}}, st_prod[15:0]});
+
+    logic signed [28:0] ob_in_fp, st_in_fp;
+    assign ob_in_fp = $signed({{3{ob_acc_next[21]}}, ob_acc_next, 4'd0});
+    assign st_in_fp = $signed({{3{st_acc_next[21]}}, st_acc_next, 4'd0});
+
+    logic signed [28:0] ob_lp0, ob_bp0, ob_lp1, ob_bp1, ob_lp2, ob_bp2;
+    logic signed [28:0] st_lp0, st_bp0, st_lp1, st_bp1, st_lp2, st_bp2;
+
+    logic signed [28:0] ob_hp0, ob_bp0_n, ob_lp0_n;
+    logic signed [28:0] ob_hp1, ob_bp1_n, ob_lp1_n;
+    logic signed [28:0] ob_hp2, ob_bp2_n, ob_lp2_n;
+    logic signed [28:0] st_hp0, st_bp0_n, st_lp0_n;
+    logic signed [28:0] st_hp1, st_bp1_n, st_lp1_n;
+    logic signed [28:0] st_hp2, st_bp2_n, st_lp2_n;
+
+    always_comb begin
+        // On-board channel (Left / Mono)
+        // Stage 0: d0 = 2 - 1/16 = 1.9375
+        ob_hp0   = ob_in_fp - ob_lp0 - ((ob_bp0 <<< 1) - (ob_bp0 >>> 4));
+        ob_bp0_n = ob_bp0 + (ob_hp0 >>> 3);
+        ob_lp0_n = ob_lp0 + (ob_bp0_n >>> 3);
+
+        // Stage 1: d1 = 1 + 1/2 - 1/16 = 1.4375
+        ob_hp1   = ob_lp0 - ob_lp1 - (ob_bp1 + (ob_bp1 >>> 1) - (ob_bp1 >>> 4));
+        ob_bp1_n = ob_bp1 + (ob_hp1 >>> 3);
+        ob_lp1_n = ob_lp1 + (ob_bp1_n >>> 3);
+
+        // Stage 2: d2 = 1/2 + 1/16 = 0.5625
+        ob_hp2   = ob_lp1 - ob_lp2 - ((ob_bp2 >>> 1) + (ob_bp2 >>> 4));
+        ob_bp2_n = ob_bp2 + (ob_hp2 >>> 3);
+        ob_lp2_n = ob_lp2 + (ob_bp2_n >>> 3);
+
+        // Stereo Slot 0 channel (Right)
+        st_hp0   = st_in_fp - st_lp0 - ((st_bp0 <<< 1) - (st_bp0 >>> 4));
+        st_bp0_n = st_bp0 + (st_hp0 >>> 3);
+        st_lp0_n = st_lp0 + (st_bp0_n >>> 3);
+
+        st_hp1   = st_lp0 - st_lp1 - (st_bp1 + (st_bp1 >>> 1) - (st_bp1 >>> 4));
+        st_bp1_n = st_bp1 + (st_hp1 >>> 3);
+        st_lp1_n = st_lp1 + (st_bp1_n >>> 3);
+
+        st_hp2   = st_lp1 - st_lp2 - ((st_bp2 >>> 1) + (st_bp2 >>> 4));
+        st_bp2_n = st_bp2 + (st_hp2 >>> 3);
+        st_lp2_n = st_lp2 + (st_bp2_n >>> 3);
+    end
+
+    logic signed [39:0] ob_dc, st_dc;
+    logic signed [39:0] ob_lp2_ext, ob_dc_diff;
+    logic signed [39:0] st_lp2_ext, st_dc_diff;
+    assign ob_lp2_ext = $signed({ob_lp2, 11'd0});
+    assign ob_dc_diff = ob_lp2_ext - ob_dc;
+    assign st_lp2_ext = $signed({st_lp2, 11'd0});
+    assign st_dc_diff = st_lp2_ext - st_dc;
 
     /* verilator lint_off UNUSEDSIGNAL */
-    logic signed [27:0] ob_lpf0, ob_lpf1, ob_lpf2, ob_lpf3;
-    logic signed [27:0] st_lpf0, st_lpf1, st_lpf2, st_lpf3;
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic signed [28:0] ob_ac_fp, st_ac_fp;
+    assign ob_ac_fp = DC_BLOCK_EN ? (ob_lp2 - $signed(ob_dc[39:11])) : ob_lp2;
+    assign st_ac_fp = DC_BLOCK_EN ? (st_lp2 - $signed(st_dc[39:11])) : st_lp2;
 
-    logic signed [27:0] ob_in_fp, st_in_fp;
-    assign ob_in_fp = $signed({{2{ob_prod[15]}}, ob_prod[15:0], 10'd0});
-    assign st_in_fp = $signed({{2{st_prod[15]}}, st_prod[15:0], 10'd0});
+    function automatic logic [15:0] sat_q19_10_to_s16(input logic signed [28:0] v);
+        logic signed [18:0] hi;
+        hi = $signed(v[28:10]);
+        if (hi > 19'sd32767)
+            return 16'h7FFF;
+        else if (hi < -19'sd32768)
+            return 16'h8000;
+        else
+            return hi[15:0];
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
 
     always_ff @(posedge clk) begin
         if (reset) begin
-            ob_lpf0 <= 28'sd0;
-            ob_lpf1 <= 28'sd0;
-            ob_lpf2 <= 28'sd0;
-            ob_lpf3 <= 28'sd0;
-            st_lpf0 <= 28'sd0;
-            st_lpf1 <= 28'sd0;
-            st_lpf2 <= 28'sd0;
-            st_lpf3 <= 28'sd0;
+            ob_acc  <= 22'sd0;
+            st_acc  <= 22'sd0;
+            ob_lp0  <= 29'sd0;
+            ob_bp0  <= 29'sd0;
+            ob_lp1  <= 29'sd0;
+            ob_bp1  <= 29'sd0;
+            ob_lp2  <= 29'sd0;
+            ob_bp2  <= 29'sd0;
+            st_lp0  <= 29'sd0;
+            st_bp0  <= 29'sd0;
+            st_lp1  <= 29'sd0;
+            st_bp1  <= 29'sd0;
+            st_lp2  <= 29'sd0;
+            st_bp2  <= 29'sd0;
+            ob_dc   <= 40'sd0;
+            st_dc   <= 40'sd0;
             audio_l <= 16'h0000;
             audio_r <= 16'h0000;
         end else begin
+            if (ce_12m) begin
+                if (lpf_div == 6'd63) begin
+                    ob_acc <= 22'sd0;
+                    st_acc <= 22'sd0;
+                end else begin
+                    ob_acc <= ob_acc_next;
+                    st_acc <= stereo_en ? st_acc_next : 22'sd0;
+                end
+            end
+
             if (ce_lpf) begin
-                ob_lpf0 <= ob_lpf0 + ((ob_in_fp - ob_lpf0) >>> 5);
-                ob_lpf1 <= ob_lpf1 + ((ob_lpf0  - ob_lpf1) >>> 5);
-                ob_lpf2 <= ob_lpf2 + ((ob_lpf1  - ob_lpf2) >>> 5);
-                ob_lpf3 <= ob_lpf3 + ((ob_lpf2  - ob_lpf3) >>> 5);
+                ob_lp0 <= ob_lp0_n;
+                ob_bp0 <= ob_bp0_n;
+                ob_lp1 <= ob_lp1_n;
+                ob_bp1 <= ob_bp1_n;
+                ob_lp2 <= ob_lp2_n;
+                ob_bp2 <= ob_bp2_n;
+                ob_dc  <= ob_dc + (ob_dc_diff >>> 11);
 
                 if (stereo_en) begin
-                    st_lpf0 <= st_lpf0 + ((st_in_fp - st_lpf0) >>> 5);
-                    st_lpf1 <= st_lpf1 + ((st_lpf0  - st_lpf1) >>> 5);
-                    st_lpf2 <= st_lpf2 + ((st_lpf1  - st_lpf2) >>> 5);
-                    st_lpf3 <= st_lpf3 + ((st_lpf2  - st_lpf3) >>> 5);
+                    st_lp0 <= st_lp0_n;
+                    st_bp0 <= st_bp0_n;
+                    st_lp1 <= st_lp1_n;
+                    st_bp1 <= st_bp1_n;
+                    st_lp2 <= st_lp2_n;
+                    st_bp2 <= st_bp2_n;
+                    st_dc  <= st_dc + (st_dc_diff >>> 11);
                 end else begin
-                    st_lpf0 <= 28'sd0;
-                    st_lpf1 <= 28'sd0;
-                    st_lpf2 <= 28'sd0;
-                    st_lpf3 <= 28'sd0;
+                    st_lp0 <= 29'sd0;
+                    st_bp0 <= 29'sd0;
+                    st_lp1 <= 29'sd0;
+                    st_bp1 <= 29'sd0;
+                    st_lp2 <= 29'sd0;
+                    st_bp2 <= 29'sd0;
+                    st_dc  <= 40'sd0;
                 end
             end
 
             if (LPF_EN) begin
-                audio_l <= ob_lpf3[25:10];
-                audio_r <= stereo_en ? st_lpf3[25:10] : ob_lpf3[25:10];
+                audio_l <= sat_q19_10_to_s16(ob_ac_fp);
+                audio_r <= stereo_en ? sat_q19_10_to_s16(st_ac_fp) : sat_q19_10_to_s16(ob_ac_fp);
             end else begin
                 audio_l <= ob_prod[15:0];
                 audio_r <= stereo_en ? st_prod[15:0] : ob_prod[15:0];

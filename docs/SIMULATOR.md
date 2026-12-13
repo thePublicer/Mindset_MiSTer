@@ -8,12 +8,12 @@ The Verilator C++ simulator (`Vmindset_top`) and automated verification suite su
 
 | Platform | Verilator Lint (`-Wall`) | Headless & SDL2 Simulator (`Vmindset_top`) | End-to-End Frame, Audio, NVRAM, SASI, RS-232 & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
 | --- | :---: | :---: | :---: | :---: |
-| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (11 tests) | Yes (39 tests) |
-| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (11 tests) | Yes (39 tests) |
-| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (11 tests) | Use WSL2\* |
-| **Windows** (WSL2) | Yes | Yes | Yes (11 tests) | Yes (39 tests) |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (12 tests) | Yes (40 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (12 tests) | Yes (40 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (12 tests) | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes (12 tests) | Yes (40 tests) |
 
-*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 11 end-to-end 80186/VDP/GCP/Sound/NVRAM/Floppy/SASI/RS-232/Cart/Mindset II/SDL2 `pytest` tests.*
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 12 end-to-end 80186/VDP/GCP/Sound/NVRAM/Floppy/SASI/RS-232/Cart/Mindset II/SDL2 `pytest` tests.*
 
 ## Installation & Building
 
@@ -24,7 +24,7 @@ sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 50 tests)
+# Run full verification suite (lint + all 52 tests)
 make -C sim test
 ```
 
@@ -137,7 +137,7 @@ make -C sim lint
 # Build Verilator C++ simulator
 make -C sim sim
 
-# Run full verification suite (lint + 39 cocotb unit/system tests + 11 pytest tests)
+# Run full verification suite (lint + 40 cocotb unit/system tests + 12 pytest tests)
 make -C sim test
 ```
 
