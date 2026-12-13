@@ -1319,6 +1319,9 @@ int main(int argc, char **argv) {
             if ((cycles & 0xFFFULL) == 0) {
                 sdl.poll_events();
                 top.joystick_0 = sdl.read_joystick();
+                if (sdl.consume_ui_dirty()) {
+                    present_gui(have_frame ? completed_fb : fb, false);
+                }
                 handle_gui_actions();
                 if (sdl.quit_requested) break;
                 while (sim_paused && !sdl.quit_requested) {
@@ -1346,7 +1349,7 @@ int main(int argc, char **argv) {
             }
 
             if ((cycles & 0xFFFFULL) == 0) {
-                if (sdl.should_present_periodic(50)) {
+                if (sdl.should_present_periodic(33)) {
                     present_gui(have_frame ? completed_fb : fb, false);
                 }
                 sdl.update_title_if_due(

@@ -389,18 +389,56 @@ public:
         return (SDL_GetTicks() - last_present_ms_) >= interval_ms;
     }
 
+    bool consume_ui_dirty() {
+        bool d = ui_dirty_;
+        ui_dirty_ = false;
+        return d;
+    }
+
     void poll_events() {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
 #ifdef USE_IMGUI
-            if (imgui_enabled_ && !mouse_grabbed_) {
-                imgui_.process_event(ev);
+            const bool is_mouse_ev =
+                (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP ||
+                 ev.type == SDL_MOUSEMOTION || ev.type == SDL_MOUSEWHEEL);
+            bool handled_by_grab_click = false;
+            if (imgui_enabled_) {
+                if (ev.type == SDL_MOUSEBUTTONDOWN && !mouse_grabbed_) {
+                    // Decide ownership BEFORE forwarding so a grab-triggering click on
+                    // the Mindset screen is never leaked to ImGui, and a fast click on
+                    // the menu bar / window / open popup never steals focus to Mindset.
+                    const bool ui_hit = imgui_.captures_mouse_at(ev.button.x, ev.button.y);
+                    if (!ui_hit && ev.button.button == SDL_BUTTON_LEFT) {
+                        set_mouse_grab(true);
+                        handled_by_grab_click = true;
+                        ui_dirty_ = true;
+                    } else {
+                        imgui_.process_event(ev);
+                        ui_dirty_ = true;
+                    }
+                } else if (is_mouse_ev) {
+                    if (!mouse_grabbed_) {
+                        imgui_.process_event(ev);
+                        if (ev.type == SDL_MOUSEBUTTONUP || ev.type == SDL_MOUSEWHEEL) {
+                            ui_dirty_ = true;
+                        }
+                    }
+                } else if (ev.type == SDL_WINDOWEVENT) {
+                    // Always forward window resize/focus events to ImGui
+                    imgui_.process_event(ev);
+                    ui_dirty_ = true;
+                } else if (!mouse_grabbed_) {
+                    imgui_.process_event(ev);
+                    if (imgui_.want_capture_keyboard()) {
+                        ui_dirty_ = true;
+                    }
+                }
             }
             const bool ui_want_kbd = imgui_enabled_ && !mouse_grabbed_ && imgui_.want_capture_keyboard();
-            const bool ui_want_mouse = imgui_enabled_ && !mouse_grabbed_ && imgui_.want_capture_mouse();
 #else
+            const bool handled_by_grab_click = false;
             const bool ui_want_kbd = false;
-            const bool ui_want_mouse = false;
 #endif
             switch (ev.type) {
                 case SDL_QUIT:
@@ -419,6 +457,7 @@ public:
                         ((mouse_grabbed_ && sc == SDL_SCANCODE_RCTRL) ||
                          (ctrl_shift && sc == SDL_SCANCODE_G))) {
                         set_mouse_grab(!mouse_grabbed_);
+                        ui_dirty_ = true;
                         break;
                     }
                     // Simulator hotkeys (Ctrl+Shift+<key>) so all Mindset keys pass unmodified
@@ -486,24 +525,31 @@ public:
 
                 case SDL_MOUSEBUTTONDOWN:
                 case SDL_MOUSEBUTTONUP: {
-                    if (ui_want_mouse) break;
+                    if (handled_by_grab_click) break;
                     const bool pressed = (ev.type == SDL_MOUSEBUTTONDOWN);
-                    if (!mouse_grabbed_ && pressed && ev.button.button == SDL_BUTTON_LEFT) {
-                        set_mouse_grab(true);
+                    if (!mouse_grabbed_) {
+                        // When ImGui is disabled (USE_IMGUI=0 or --no-imgui), left-click grabs mouse
+#ifdef USE_IMGUI
+                        if (!imgui_enabled_ && pressed && ev.button.button == SDL_BUTTON_LEFT) {
+                            set_mouse_grab(true);
+                        }
+#else
+                        if (pressed && ev.button.button == SDL_BUTTON_LEFT) {
+                            set_mouse_grab(true);
+                        }
+#endif
                         break;
                     }
-                    if (mouse_grabbed_) {
-                        bool changed = false;
-                        if (ev.button.button == SDL_BUTTON_LEFT) {
-                            mouse_btn_l_ = pressed;
-                            changed = true;
-                        } else if (ev.button.button == SDL_BUTTON_RIGHT) {
-                            mouse_btn_r_ = pressed;
-                            changed = true;
-                        }
-                        if (changed) {
-                            mouse_btn_dirty_ = true;
-                        }
+                    bool changed = false;
+                    if (ev.button.button == SDL_BUTTON_LEFT) {
+                        mouse_btn_l_ = pressed;
+                        changed = true;
+                    } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+                        mouse_btn_r_ = pressed;
+                        changed = true;
+                    }
+                    if (changed) {
+                        mouse_btn_dirty_ = true;
                     }
                     break;
                 }
@@ -520,6 +566,7 @@ public:
                 case SDL_WINDOWEVENT:
                     if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST && mouse_grabbed_) {
                         set_mouse_grab(false);
+                        ui_dirty_ = true;
                     }
                     break;
 
@@ -651,6 +698,16 @@ private:
             SDL_SetRelativeMouseMode(grab ? SDL_TRUE : SDL_FALSE);
             SDL_SetWindowGrab(window_, grab ? SDL_TRUE : SDL_FALSE);
         }
+#ifdef USE_IMGUI
+        if (grab && imgui_enabled_) {
+            imgui_.clear_mouse_input();
+        }
+#endif
+        if (!grab && (mouse_btn_l_ || mouse_btn_r_)) {
+            mouse_btn_l_ = false;
+            mouse_btn_r_ = false;
+            mouse_btn_dirty_ = true;
+        }
     }
 
     void open_first_controller() {
@@ -691,6 +748,7 @@ private:
     int audio_rate_ = 48000;
     bool fullscreen_ = false;
     bool mouse_grabbed_ = false;
+    bool ui_dirty_ = false;
 
     uint64_t audio_phase_ = 0;
     int64_t audio_sum_l_ = 0;

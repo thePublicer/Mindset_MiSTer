@@ -13,10 +13,12 @@
 #include "imgui_impl_sdlrenderer2.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace mindset_imgui {
 
@@ -146,13 +148,39 @@ public:
         ImGui_ImplSDL2_ProcessEvent(&ev);
     }
 
+    void clear_mouse_input() {
+        if (!initialized_) return;
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        for (int b = 0; b < 5; ++b) {
+            io.AddMouseButtonEvent(b, false);
+        }
+    }
+
     bool want_capture_mouse() const {
-        if (!initialized_) return false;
+        if (!initialized_ || !overlay_visible_) return false;
         return ImGui::GetIO().WantCaptureMouse;
     }
 
+    // Instantaneous hit-test using recorded UI geometry so fast clicks between
+    // Verilator frames never steal mouse focus from ImGui menus or windows.
+    bool captures_mouse_at(int x, int y) const {
+        if (!initialized_ || !overlay_visible_) return false;
+        if (any_popup_open_) return true;
+        if (y < last_menu_bar_h_) return true;
+        if (ImGui::GetIO().WantCaptureMouse) return true;
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+        for (const auto &r : window_rects_) {
+            if (fx >= r.x0 && fx <= r.x1 && fy >= r.y0 && fy <= r.y1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool want_capture_keyboard() const {
-        if (!initialized_) return false;
+        if (!initialized_ || !overlay_visible_) return false;
         return ImGui::GetIO().WantCaptureKeyboard;
     }
 
@@ -162,8 +190,11 @@ public:
 
     void render(UiState &ui) {
         if (!initialized_) return;
+        overlay_visible_ = ui.overlay_visible;
+        window_rects_.clear();
         if (!ui.overlay_visible) {
             last_menu_bar_h_ = 0;
+            any_popup_open_ = false;
             return;
         }
 
@@ -176,6 +207,7 @@ public:
         if (show_drives_win_)   draw_drives_window(ui);
         if (show_hardware_win_) draw_hardware_window(ui);
         if (show_controls_win_) draw_controls_window();
+        any_popup_open_ = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 
         ImGui::Render();
         const ImGuiIO &io = ImGui::GetIO();
@@ -326,8 +358,10 @@ private:
     }
 
     void draw_status_window(UiState &ui) {
-        ImGui::SetNextWindowSize(ImVec2(310.0f, 0.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Status & Front-Panel LEDs", &show_status_win_)) {
+        ImGui::SetNextWindowSize(ImVec2(360.0f, 0.0f), ImGuiCond_FirstUseEver);
+        const bool open = ImGui::Begin("Status & Front-Panel LEDs", &show_status_win_);
+        record_current_window_rect();
+        if (open) {
             ImGui::Text("Speed: %.1f FPS (%.2f MHz)", ui.fps, ui.mhz);
             ImGui::Text("Cycles: %llu   Frames: %d",
                         static_cast<unsigned long long>(ui.cycles), ui.frames);
@@ -363,7 +397,9 @@ private:
 
     void draw_drives_window(UiState &ui) {
         ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Drives & Media", &show_drives_win_)) {
+        const bool open = ImGui::Begin("Drives & Media", &show_drives_win_);
+        record_current_window_rect();
+        if (open) {
             for (int d = 0; d < 2; ++d) {
                 ImGui::PushID(d);
                 char drv_letter = static_cast<char>('A' + d);
@@ -428,7 +464,9 @@ private:
 
     void draw_hardware_window(UiState &ui) {
         ImGui::SetNextWindowSize(ImVec2(340.0f, 0.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Hardware & Debug Logs", &show_hardware_win_)) {
+        const bool open = ImGui::Begin("Hardware & Debug Logs", &show_hardware_win_);
+        record_current_window_rect();
+        if (open) {
             ImGui::Text("Expansion Modules:");
             ImGui::BulletText("Slot 0 Stereo Sound : %s", ui.stereo_en ? "Enabled" : "Disabled");
             ImGui::BulletText("Slot 1 RS-232 UART  : %s", ui.rs232_en  ? "Enabled" : "Disabled");
@@ -453,7 +491,9 @@ private:
 
     void draw_controls_window() {
         ImGui::SetNextWindowSize(ImVec2(410.0f, 0.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Controls & Hotkeys", &show_controls_win_)) {
+        const bool open = ImGui::Begin("Controls & Hotkeys", &show_controls_win_);
+        record_current_window_rect();
+        if (open) {
             ImGui::BulletText("Click Mindset screen : Capture mouse");
             ImGui::BulletText("Right Ctrl / Ctrl+Shift+G : Release mouse");
             ImGui::BulletText("F11 / Alt+F11 / Ctrl+Shift+B : System Configuration");
@@ -471,16 +511,30 @@ private:
         ImGui::End();
     }
 
+    void record_current_window_rect() {
+        const ImVec2 pos = ImGui::GetWindowPos();
+        const ImVec2 sz  = ImGui::GetWindowSize();
+        constexpr float pad = 4.0f; // Include resize border grip
+        window_rects_.push_back({pos.x - pad, pos.y - pad, pos.x + sz.x + pad, pos.y + sz.y + pad});
+    }
+
     static const char *basename_cstr(const std::string &path) {
         size_t pos = path.find_last_of("/\\");
         return (pos == std::string::npos) ? path.c_str() : (path.c_str() + pos + 1);
     }
 
+    struct UiRect {
+        float x0, y0, x1, y1;
+    };
+
     SDL_Window   *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
     ImGuiContext *ctx_ = nullptr;
     bool          initialized_ = false;
+    bool          overlay_visible_ = false;
+    bool          any_popup_open_ = false;
     int           last_menu_bar_h_ = 0;
+    std::vector<UiRect> window_rects_;
 
     bool show_status_win_   = false;
     bool show_drives_win_   = false;
