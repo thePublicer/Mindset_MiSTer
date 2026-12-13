@@ -508,7 +508,7 @@ module mindset_top #(
     //   0xD0000 - 0xDFFFF :   4 KB Front Cart 2 Hybrid NVRAM (mirrored in 64 KB)
     //   0xF0000 - 0xFFFFF :  32/64 KB BIOS ROM (auto-sized from ioctl_index == 0)
     // -------------------------------------------------------------------------
-    logic bios_is_64k = 1'b0;
+    logic bios_is_64k;
     always_ff @(posedge clk_sys) begin
         // Persist across soft reset; update only when index 0 BIOS is downloaded
         if (ioctl_download && ioctl_wr && (ioctl_index == 8'd0)) begin
