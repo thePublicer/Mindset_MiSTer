@@ -962,6 +962,175 @@ def test_verilator_floppy_writeback_and_cart_nvram_files(tmp_path):
     assert floppy_img.read_bytes()[:4] == b"ORIG"
 
 
+def test_sasi_standalone_c_boot_and_1410same_sequence(tmp_path):
+    """Automated regression test for standalone C: hard disk boot (no --floppy-a):
+    - BIOS checks Cart 1 ("AD") and transfers control to Cart 1
+    - Cart 1 checks Type 2 (20 MB HH-725) DIP switch 0x5F and runs 1410SAME.EXE SASI sequence
+    - Cart 1 probes unmounted Floppy A: via i8272_fdc (verifying clean ST0/ST1=0x05 fallback)
+    - Cart 1 loads MBR (LBA 0) via DMA1, MBR relocates to 0000:0600, loads VBR (LBA 17),
+      and VBR signals completion via IO WR [9090] = C0DE."""
+    def emit_sasi_helpers(buf: bytearray):
+        def out8(port: int, val: int):
+            buf.extend(bytes([0xBA]) + struct.pack("<H", port))
+            buf.extend(bytes([0xB0, val & 0xFF, 0xEE]))
+
+        def out16(port: int, val: int):
+            buf.extend(bytes([0xBA]) + struct.pack("<H", port))
+            buf.extend(bytes([0xB8]) + struct.pack("<H", val))
+            buf.append(0xEF)
+
+        def wait_status(mask: int, exp: int):
+            lp = len(buf)
+            buf.extend(bytes([0xBA, 0x10, 0x81, 0xEC, 0x24, mask, 0x3C, exp]))
+            buf.extend(bytes([0x75, (lp - (len(buf) + 2)) & 0xFF]))
+
+        def read_data_eq(exp: int):
+            wait_status(0x80, 0x00)
+            buf.extend(bytes([0xBA, 0x30, 0x81, 0xEC, 0x3C, exp & 0xFF, 0x75, 0xFE]))
+
+        return out8, out16, wait_status, read_data_eq
+
+    # 1) Minimal 32 KB BIOS: jump to Cart 1 at 8000:0008
+    bios = bytearray(b"\x90" * 0x8000)
+    bcode = bytes([
+        0xFA,                                           # cli
+        0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0,             # xor ax,ax; ds=ss=0
+        0xBC, 0x00, 0x10,                               # mov sp, 0x1000
+        0xB8, 0x00, 0x80, 0x8E, 0xC0,                   # mov es, 0x8000
+        0x26, 0x81, 0x3E, 0x00, 0x00, 0x41, 0x44,       # cmp word es:[0], "AD"
+        0x75, 0xFE,                                     # jne $
+        0xEA, 0x08, 0x00, 0x00, 0x80,                   # ljmp 8000:0008
+    ])
+    bios[0:len(bcode)] = bcode
+    bios[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "bios_cboot.rom"
+    bios_path.write_bytes(bytes(bios))
+
+    # 2) Bootable 16 KB Cart 1 ROM ("AD" header at 0..7, code at 8)
+    cart = bytearray(b"\xFF" * 0x4000)
+    ccode = bytearray([0x41, 0x44, 0x15, 0x00, 0x04, 0x00, 0x00, 0x00])
+    out8, out16, wait_status, read_data_eq = emit_sasi_helpers(ccode)
+
+    ccode += bytes([0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x10])
+    # Verify Slot 2 DIP switch == 0x5F (Type 2: 20 MB HH-725, bit 6 = 1)
+    ccode += bytes([0xBA, 0x20, 0x81, 0xEC, 0x3C, 0x5F, 0x75, 0xFE])
+
+    # Run exact 1410SAME.EXE SASI sequence
+    wait_status(0x40, 0x40)
+    out8(0x8130, 0x01)
+    out8(0x8120, 0x01)
+    for b in (0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x81, 0x04, 0x02, 0x81, 0x02, 0x81, 0x0B):
+        wait_status(0x80, 0x00)
+        out8(0x8130, b)
+    read_data_eq(0x00)  # Status
+    read_data_eq(0x00)  # Message
+
+    # Probe unmounted Floppy A: via i8272_fdc (READ DATA expecting ST0 & 0xC0 == 0x40, ST1 == 0x05)
+    for b in (0x66, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x2A, 0xFF):
+        w = len(ccode)
+        ccode += bytes([0xBA, 0x60, 0x80, 0xEC, 0x24, 0xC0, 0x3C, 0x80])
+        ccode += bytes([0x75, (w - (len(ccode) + 2)) & 0xFF])
+        ccode += bytes([0xBA, 0x62, 0x80, 0xB0, b, 0xEE])
+    for idx in range(7):
+        w = len(ccode)
+        ccode += bytes([0xBA, 0x60, 0x80, 0xEC, 0x24, 0xC0, 0x3C, 0xC0])
+        ccode += bytes([0x75, (w - (len(ccode) + 2)) & 0xFF])
+        ccode += bytes([0xBA, 0x62, 0x80, 0xEC])
+        if idx == 0:
+            ccode += bytes([0x24, 0xC0, 0x3C, 0x40, 0x75, 0xFE])  # ST0 abnormal termination
+        elif idx == 1:
+            ccode += bytes([0x3C, 0x05, 0x75, 0xFE])              # ST1 ND | MA (no media)
+
+    # Read MBR at LBA 0 from SASI C: into 0000:7C00 via DMA1, then ljmp 0000:7C00
+    out16(0xFFD0, 0x8130)
+    out16(0xFFD2, 0x0000)
+    out16(0xFFD4, 0x7C00)
+    out16(0xFFD6, 0x0000)
+    out8(0x8120, 0x01)
+    for b in (0x08, 0x00, 0x00, 0x00, 0x01, 0x00):
+        wait_status(0x90, 0x00)
+        out8(0x8130, b)
+    wait_status(0x90, 0x10)
+    out16(0xFFD8, 512)
+    out16(0xFFDA, 0xA206)
+    read_data_eq(0x00)
+    read_data_eq(0x00)
+    ccode += bytes([0x81, 0x3E, 0xFE, 0x7D, 0x55, 0xAA, 0x75, 0xFE])
+    ccode += bytes([0xEA, 0x00, 0x7C, 0x00, 0x00])  # ljmp 0000:7C00
+    cart[0:len(ccode)] = ccode
+    cart_path = tmp_path / "cart1_cboot.rom"
+    cart_path.write_bytes(bytes(cart))
+
+    # 3) MBR at LBA 0 (relocates to 0000:0600, checks partition entry at 0x07BE, boots LBA 17)
+    mbr = bytearray(512)
+    mcode = bytearray([
+        0xFA, 0x33, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C,  # cli; ss=0; sp=0x7C00
+        0x8E, 0xC0, 0x8E, 0xD8, 0xFC,                    # es=ds=0; cld
+        0x8B, 0xF4, 0xBF, 0x00, 0x06,                    # si=0x7C00; di=0x0600
+        0xB9, 0x00, 0x01, 0xF3, 0xA5,                    # rep movsw (256 words)
+    ])
+    reloc_tgt = 0x0600 + len(mcode) + 5
+    mcode += bytes([0xEA]) + struct.pack("<HH", reloc_tgt, 0x0000)  # ljmp 0000:06xx
+    m_out8, m_out16, m_wait, m_rd = emit_sasi_helpers(mcode)
+    mcode += bytes([0x80, 0x3E, 0xBE, 0x07, 0x80, 0x75, 0xFE])        # cmp byte [0x07BE], 0x80
+    mcode += bytes([0x83, 0x3E, 0xC6, 0x07, 17, 0x75, 0xFE])          # cmp word [0x07C6], 17
+    m_out16(0xFFD0, 0x8130)
+    m_out16(0xFFD2, 0x0000)
+    m_out16(0xFFD4, 0x7C00)
+    m_out16(0xFFD6, 0x0000)
+    m_out8(0x8120, 0x01)
+    for b in (0x08, 0x00, 0x00, 17, 0x01, 0x00):
+        m_wait(0x90, 0x00)
+        m_out8(0x8130, b)
+    m_wait(0x90, 0x10)
+    m_out16(0xFFD8, 512)
+    m_out16(0xFFDA, 0xA206)
+    m_rd(0x00)
+    m_rd(0x00)
+    mcode += bytes([0x81, 0x3E, 0xFE, 0x7D, 0x55, 0xAA, 0x75, 0xFE])
+    mcode += bytes([0xEA, 0x00, 0x7C, 0x00, 0x00])  # ljmp 0000:7C00
+    assert len(mcode) <= 0x1BE
+    mbr[0:len(mcode)] = mcode
+    struct.pack_into("<BBBBBBBBII", mbr, 0x1BE, 0x80, 1, 1, 0, 0x01, 3, 17 | ((479 >> 2) & 0xC0), 479 & 0xFF, 17, 32623)
+    mbr[510:512] = b"\x55\xAA"
+
+    # 4) VBR at LBA 17 (signals standalone C: boot success via 0x9090 = 0xC0DE)
+    vbr = bytearray(512)
+    vbr[0:9] = bytes([0xBA, 0x90, 0x90, 0xB8, 0xDE, 0xC0, 0xEF, 0xFA, 0xF4])
+    vbr[510:512] = b"\x55\xAA"
+
+    # 5) Create sparse 20 MB HH-725 Type 2 image (612x4x17x512 = 21307392 bytes)
+    hd_path = tmp_path / "c_boot.hdv"
+    with open(hd_path, "wb") as f:
+        f.truncate(612 * 4 * 17 * 512)
+        f.seek(0)
+        f.write(mbr)
+        f.seek(17 * 512)
+        f.write(vbr)
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--cart1", str(cart_path),
+            "--hd", str(hd_path),
+            "--log-sasi",
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "200000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "Type 2: 612x4x17 ~20MB HH-725" in res.stdout, res.stdout
+    assert "SASI SD RD drv=C lba=0" in res.stdout, res.stdout
+    assert "SASI SD RD drv=C lba=17" in res.stdout, res.stdout
+    assert "IO WR [9090] = C0DE" in res.stdout, res.stdout
+
+
+
 
 
 

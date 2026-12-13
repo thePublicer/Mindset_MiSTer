@@ -14,8 +14,9 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 
 ## Storage & Boot Verification
 
-- [ ] **Verify standalone `C:` hard disk boot (no floppy in `A:`)**
-  - Partition (`FDISK`) and format (`HFORMAT C: /S`) a 20 MB Microscience HH-725 image, copy MS-DOS system/utilities onto `C:`, remove `--floppy-a`, and confirm cold-booting directly from `C:` via Cart 1 Hard Disk BIOS v1.02.
+- [x] **Verify standalone `C:` hard disk boot (no floppy in `A:`)**
+  - Verified live cold-booting directly from `C:` (no `--floppy-a`) under M1001 BIOS v1.7 with both Cart 1 **v1.02** and **X217 (`x1.27`)**, and full standalone MS-DOS 2.11Z boot to `C>` running `1410SAME.EXE` (`"Disk INT-13 Trap For Xebec Firmware Prom Installed"`).
+  - Note: Keep bootable MS-DOS 2.11Z FAT12 partitions `<= 480` cylinders (~16 MB, 4 KB clusters) so `HFORMAT`'s VBR does not overwrite `0000:7C00` while loading `MSDOS.SYS`.
 - [ ] **Verify all SASI drive geometries end-to-end**
   - Test Type 0 (`10 MB` ST-412, including standard `FORMAT C: /S`), Type 2 (`20 MB` HH-725 with `HFORMAT C: /S`), and Type 3 (`57 MB`) under MS-DOS.
 - [ ] **Real-world Front Cartridge ROM & NVRAM testing**
@@ -43,8 +44,8 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 
 ## Simulator & Automation
 
-- [ ] **Automated standalone `C:` boot regression test**
-  - Add a fast headless verification test booting a minimal MBR/VBR directly from SASI `C:` with no floppy mounted.
+- [x] **Automated standalone `C:` boot regression test**
+  - Added `test_sasi_standalone_c_boot_and_1410same_sequence` in [`sim/tests/test_top_frame.py`](../sim/tests/test_top_frame.py) and `1410SAME.EXE` SASI sequence check in [`sim/tests/test_sasi_hd.py`](../sim/tests/test_sasi_hd.py).
 - [x] **SDL2 GUI quality-of-life (Dear ImGui overlay)**
   - Added Dear ImGui (`SDL_Renderer2`) menu bar, live front-panel LEDs, runtime Floppy `A:`/`B:` mount/eject/swap, live video/NTSC/audio/debug-log controls, and status toasts (`Ctrl+Shift+O`).
   - Optional future polish: native OS file picker dialog and runtime Cart 1/2 image switching.

@@ -71,6 +71,25 @@ python3 -c 'open("hh725_20mb.hdv", "wb").truncate(612 * 4 * 17 * 512)'
 4. Partition with `FDISK`, reboot, and format with **`HFORMAT C: /S`**.
    > **Note (`Divide overflow` with `FORMAT.COM`):** Standard Mindset `FORMAT.COM` contains a 1984 signed 16-bit divide bug (`CWD; DIV 17`) that overflows past 16 MB (LBA 32,768). Always use Mindset's **`HFORMAT.COM`** for 20 MB HH-725 drives (or use a 10 MB Type 0 image if using `FORMAT.COM`).
 
+### Hard Disk Cartridge Versions (`v1.02` vs. `X217` / `Version x1.27`)
+
+Two Mindset Hard Disk Cart 1 ROM sets exist (interleaved from `LO` even / `HI` odd 8 KB EPROMs into `0x80000`):
+
+- **`v1.02`** (`Mindset-HardDisk-Cart-LO-U3-27C64-A900.bin` + `HI-U1-27C64-0375.bin`, recommended for M1001 BIOS v1.7):
+  - Prints `Hard Disk BIOS Installed. Version 1.02`.
+  - Patched derivative of `X217` that removes the obsolete `x1.27` interrupt vector overrides, removes the `"Press any key to continue..."` boot pause, and sets Type 2 (`0x5F`) to **`612×4×17`** (20 MB HH-725) and Type 3 (`0x4F`) to **`841×8×17`** (57 MB).
+- **`X217` (`Version x1.27`)** (`Mind_Hard_LO_X217.bin` + `Mind_Hard_HI_X217.bin`):
+  - Mindset's 1984 Hard Disk + BIOS Patch Cartridge (`(c) MINDSET Corp. 1984   Version x1.27`), originally intended for pre-v1.7 system BIOSes.
+  - Installs its own `INT 10h`/`EEh`/`EFh`/IRQ patches, pauses with `"Press any key to continue..."`, and defines 306-cylinder geometries (`306×4×17` Type 0/1 = 10 MB, `306×8×17` Type 2 = 20 MB 8-head, `306×12×17` Type 3 = 30 MB 12-head).
+  - Both `v1.02` and `X217` boot standalone from `C:` on `Mindset_MiSTer`, but disk images partitioned under `v1.02` Type 2 (`612×4×17`) are not CHS-interchangeable with `X217` Type 2 (`306×8×17`).
+
+### `1410SAME.EXE` (`"Disk INT-13 Trap For Xebec Firmware Prom Installed"`) & Standalone `C:` Boot
+
+- **`1410SAME.EXE` compatibility**: On real 1984 hardware, Mindset's Hard Disk BIOS `INT 13h AH=09` sent `0x0B` eight times instead of the 8-byte geometry table, causing Xebec S1410A controllers running the 306-cylinder `MINDHD_X104683D.bin` PROM to revert to 306 cylinders after resets (`AH=00`/`0D`/`11`). `1410SAME.EXE` (from `dos.imd`) trapped `INT 13h` to re-issue SASI Initialize Drive Characteristics (`0x0C` + 613-cylinder parameters).
+  - On `Mindset_MiSTer`, [`mindset_sasi_hd.sv`](../rtl/mindset_sasi_hd.sv) uses direct 21-bit LBA addressing and keeps the mounted image capacity across resets, so **`1410SAME.EXE` is not required** to boot `C:`—and it is **100% compatible** if invoked from `AUTOEXEC.BAT`.
+- **MS-DOS 2.11Z standalone `C:` boot partition size (<= 16 MB / 4 KB clusters)**:
+  - `HFORMAT`'s VBR loads `IO.SYS` + `MSDOS.SYS` sequentially starting at `0060:0000` (`0x0600`) in whole clusters. Keeping the bootable MS-DOS 2.11Z FAT12 partition at **<= 480 cylinders (~16 MB, 8 sectors/cluster = 4 KB clusters)** keeps `IO.SYS` + `MSDOS.SYS` within `0x0600–0x75FF` (below the VBR at `0x7C00`) so the system cold-boots reliably directly from `C:` with no floppy in `A:`. A >16 MB FAT12 partition forces 8 KB clusters, pushing `MSDOS.SYS` up to `0x85FF` and overwriting the running VBR at `0x7C00` during boot.
+
 ## Battery-Backed System NVRAM & RTC
 
 The System `i8042` MCU stores 32 bytes of battery-backed configuration & clock state in internal `RAM[0x20–0x3F]`:

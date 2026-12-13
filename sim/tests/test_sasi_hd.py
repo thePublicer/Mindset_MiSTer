@@ -145,6 +145,18 @@ async def test_sasi_id_geometry_and_diagnostics(dut):
         await host_write(dut, 3, 0x0B)
     assert await read_status_msg(dut) == (0x00, 0x00)
 
+    # Exact 1410SAME.EXE ("Disk INT-13 Trap For Xebec Firmware Prom Installed") sequence:
+    # 1) Wait for Status bit 6 (0x40), 2) write 0x01 to Data (+0x30) then Select (+0x20),
+    # 3) stream 14 bytes (0x0C CDB + 8-byte 613-cyl drive table), 4) read Status/Msg == (0, 0)
+    assert (await host_read(dut, 1) & 0x40) == 0x40
+    await host_write(dut, 3, 0x01)
+    await host_write(dut, 2, 0x01)
+    same_14_bytes = bytes([0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x81, 0x04, 0x02, 0x81, 0x02, 0x81, 0x0B])
+    for b in same_14_bytes:
+        assert (await wait_req(dut) & 0x80) == 0x00
+        await host_write(dut, 3, b)
+    assert await read_status_msg(dut) == (0x00, 0x00)
+
     # Test Drive Ready (0x00): LUN 0 OK, LUN 1 -> CHECK CONDITION + Sense 0x04
     await send_cdb(dut, bytes([0x00, 0x00, 0, 0, 0, 0]))
     assert await read_status_msg(dut) == (0x00, 0x00)
