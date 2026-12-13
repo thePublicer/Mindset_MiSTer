@@ -10,6 +10,7 @@
 //    --frames <N>              Stop after N completed video frames
 //    --stop-on-hlt             Stop as soon as CPU executes HLT
 //    --screenshot <out.png>    Write last captured 752x480 frame as PNG
+//    --record <out.avi|mp4>    Record video (752x480 @ 59.94fps) + stereo PCM audio
 //    --composite               Apply NTSC composite artifact/gamma preview filter
 //    --ntsc-hue <deg>          NTSC chroma hue offset in degrees (default: 0)
 //    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV file
@@ -36,6 +37,7 @@
 #include "Vmindset_top.h"
 #include "ntsc_composite.hpp"
 #include "rs232_bridge.hpp"
+#include "video_recorder.hpp"
 #include "verilated.h"
 #ifdef USE_TRACE
 #include "verilated_vcd_c.h"
@@ -458,6 +460,7 @@ int main(int argc, char **argv) {
     uint8_t ram_cfg = 0;  // 0=Auto by BIOS, 1=256 KB, 2=512 KB
     uint8_t vram_cfg = 0; // 0=Auto by BIOS, 1=32 KB, 2=128 KB
     std::string screenshot_path;
+    std::string record_path;
     std::string wav_path;
     std::string trace_path;
     uint64_t max_cycles = 100000;
@@ -654,6 +657,8 @@ int main(int argc, char **argv) {
             max_frames = std::atoi(val.c_str());
         } else if (arg == "--screenshot") {
             if (!take_val(screenshot_path)) return 1;
+        } else if (arg == "--record" || arg == "--video") {
+            if (!take_val(record_path)) return 1;
         } else if (arg == "--wav") {
             if (!take_val(wav_path)) return 1;
         } else if (arg == "--trace") {
@@ -689,7 +694,7 @@ int main(int argc, char **argv) {
                       << "                    [--stereo | --no-stereo] [--composite [--ntsc-hue <deg>]]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab] [--no-imgui]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
-                      << "                    [--screenshot <out.png>] [--wav <out.wav>] [--trace <out.vcd>]\n"
+                      << "                    [--screenshot <out.png>] [--record <out.avi|mp4>] [--wav <out.wav>] [--trace <out.vcd>]\n"
                       << "                    [--log-io] [--log-fdc] [--log-pcb] [--log-vdp] [--log-gcp] [--log-snd] [--log-rs232] [--log-sasi]\n"
 #ifdef USE_SDL2
                       << "\nSDL2 GUI Controls (built with SDL2"
@@ -708,6 +713,7 @@ int main(int argc, char **argv) {
                       << "  Ctrl+Shift+M    Toggle audio mute\n"
                       << "  Ctrl+Shift+R    Hard reset Mindset\n"
                       << "  Ctrl+Shift+S    Save PNG screenshot (mindset_snap_NNNN.png)\n"
+                      << "  Ctrl+Shift+V    Start / stop video+audio recording (mindset_rec_NNNN.avi)\n"
                       << "  Ctrl+Shift+X    Swap Floppy A <-> Floppy B at runtime\n"
                       << "  Ctrl+Shift+Q    Quit simulator\n"
 #else
@@ -1105,6 +1111,19 @@ int main(int argc, char **argv) {
     int64_t wav_sum_n = 0;
     std::vector<int16_t> wav_samples;
 
+    // Optional headless/GUI video + stereo PCM audio recorder (.avi native, .mp4/.mkv/.mov/.webm/.gif via ffmpeg)
+    mindset_rec::VideoRecorder video_rec;
+    if (!record_path.empty()) {
+        if (!video_rec.start(record_path, FRAME_W, FRAME_H, wav_rate)) {
+#ifdef USE_TRACE
+            if (tfp) { tfp->close(); delete tfp; }
+#endif
+            return 1;
+        }
+        std::printf("Recording video: %s (%dx%d @ 59.94 fps, %d Hz stereo)\n",
+                    record_path.c_str(), FRAME_W, FRAME_H, wav_rate);
+    }
+
     int px = 0;
     int py = 0;
     bool prev_de = false;
@@ -1113,6 +1132,7 @@ int main(int argc, char **argv) {
     uint16_t ps2_key_reg = 0;
 #ifdef USE_SDL2
     int snap_index = 1;
+    int rec_index = 1;
     uint32_t ps2_mouse_reg = 0;
     int input_cooldown = 0;
 #endif
@@ -1204,6 +1224,9 @@ int main(int argc, char **argv) {
         ui.audio_rate      = sdl.audio_rate();
         ui.audio_muted     = sdl.audio_muted;
         ui.fullscreen      = sdl.is_fullscreen();
+        ui.recording       = video_rec.is_recording();
+        ui.recorded_frames = video_rec.recorded_frames();
+        ui.record_path     = video_rec.output_path();
         for (int d = 0; d < 2; ++d) {
             ui.floppy_path[d]  = floppy_path[d];
             ui.floppy_size[d]  = floppy_data[d].size();
@@ -1238,6 +1261,7 @@ int main(int argc, char **argv) {
         if (ui.req_alt_reset)     { ui.req_alt_reset = false;     sdl.alt_reset_requested = true; }
         if (ui.req_sys_config)    { ui.req_sys_config = false;    sdl.sys_config_requested = true; }
         if (ui.req_screenshot)    { ui.req_screenshot = false;    sdl.screenshot_requested = true; }
+        if (ui.req_record_toggle) { ui.req_record_toggle = false; sdl.record_toggle_requested = true; }
         if (ui.req_swap_floppies) { ui.req_swap_floppies = false; sdl.swap_floppies_requested = true; }
         if (ui.req_quit)          { ui.req_quit = false;          sdl.quit_requested = true; }
 #else
@@ -1357,6 +1381,26 @@ int main(int argc, char **argv) {
             const auto &out_fb = prepare_display_fb(have_frame ? completed_fb : fb);
             if (write_png(snap_name, FRAME_W, FRAME_H, out_fb)) {
                 std::printf("Saved screenshot: %s\n", snap_name);
+            }
+        }
+        if (sdl.record_toggle_requested) {
+            sdl.record_toggle_requested = false;
+            if (video_rec.is_recording()) {
+                const std::string stopped_path = video_rec.output_path();
+                video_rec.stop();
+#ifdef USE_IMGUI
+                ui.status_toast = "Saved video: " + stopped_path;
+#endif
+            } else {
+                char rec_name[64];
+                std::snprintf(rec_name, sizeof(rec_name), "mindset_rec_%04d.avi", rec_index++);
+                if (video_rec.start(rec_name, FRAME_W, FRAME_H, wav_rate)) {
+                    std::printf("Recording video: %s (%dx%d @ 59.94 fps, %d Hz stereo)\n",
+                                rec_name, FRAME_W, FRAME_H, wav_rate);
+#ifdef USE_IMGUI
+                    ui.status_toast = std::string("Recording video: ") + rec_name;
+#endif
+                }
             }
         }
     };
@@ -1514,6 +1558,10 @@ int main(int argc, char **argv) {
                                 static_cast<int16_t>(top.audio_r));
         }
 #endif
+        if (video_rec.is_recording()) {
+            video_rec.push_audio_tick(static_cast<int16_t>(top.audio_l),
+                                      static_cast<int16_t>(top.audio_r));
+        }
         if (record_wav) {
             wav_sum_l += static_cast<int16_t>(top.audio_l);
             wav_sum_r += static_cast<int16_t>(top.audio_r);
@@ -1565,6 +1613,9 @@ int main(int argc, char **argv) {
                     completed_fb = fb;
                     have_frame = true;
                     frames_done++;
+                    if (video_rec.is_recording()) {
+                        video_rec.push_frame(prepare_display_fb(completed_fb));
+                    }
 #ifdef USE_SDL2
                     if (gui_mode) {
                         present_gui(completed_fb, true);
@@ -1709,6 +1760,15 @@ int main(int argc, char **argv) {
         }
         std::printf("Saved audio WAV: %s (%zu stereo frames @ %d Hz)\n",
                     wav_path.c_str(), wav_samples.size() / 2U, wav_rate);
+    }
+
+    if (video_rec.is_recording()) {
+        if (!video_rec.stop()) {
+#ifdef USE_TRACE
+            if (tfp) { tfp->close(); delete tfp; }
+#endif
+            return 1;
+        }
     }
 
 #ifdef USE_TRACE

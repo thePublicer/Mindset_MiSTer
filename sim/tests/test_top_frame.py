@@ -1408,3 +1408,138 @@ def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
     assert "halted=1" in res3.stdout, res3.stdout
     for exp in ("IO WR [9000] = FFFF", "IO WR [9002] = FFFF", "IO WR [9004] = FFFF", "IO WR [900C] = FFFF"):
         assert exp in res3.stdout, res3.stdout
+
+
+def test_video_record_avi_with_audio(tmp_path):
+    """End-to-end verification of --record <out.avi> video + synchronized stereo PCM audio capture."""
+    rom_path = tmp_path / "rec_bios.bin"
+    snd_path = tmp_path / "rec_snd.bin"
+    avi_path = tmp_path / "capture.avi"
+    png_path = tmp_path / "capture.png"
+
+    # Reuse the VDP test ROM + tiny i8042 Sound MCU ROM driving a non-silent DC/tone pulse
+    rom_path.write_bytes(build_vdp_test_rom())
+    snd_rom = bytearray(2048)
+    # 0x00: MOV A,#0xC0 (0x23 0xC0); OUTL P1,A (0x39); MOV A,#0x80 (0x23 0x80); OUTL P2,A (0x3A); JMP 0x04 (0x04 0x04)
+    snd_rom[0:8] = bytes([0x23, 0xC0, 0x39, 0x23, 0x80, 0x3A, 0x04, 0x06])
+    snd_path.write_bytes(snd_rom)
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(rom_path),
+            "--snd-rom", str(snd_path),
+            "--frames", "3",
+            "--record", str(avi_path),
+            "--screenshot", str(png_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Saved video:" in res.stdout, res.stdout
+    assert "3 frames @ 59.94 fps" in res.stdout, res.stdout
+    assert avi_path.exists()
+
+    data = avi_path.read_bytes()
+    assert data[:4] == b"RIFF"
+    riff_size = struct.unpack_from("<I", data, 4)[0]
+    assert riff_size == len(data) - 8
+    assert data[8:12] == b"AVI "
+
+    # Walk top-level RIFF chunks: LIST(hdrl), LIST(movi), idx1
+    pos = 12
+    avih = None
+    vids_strh = vids_strf = auds_strh = auds_strf = None
+    movi_pos = None
+    video_chunks = []
+    audio_chunks = []
+    idx_entries = []
+
+    def parse_list(buf, start, end):
+        nonlocal avih, vids_strh, vids_strf, auds_strh, auds_strf
+        p = start
+        cur_stream = None
+        while p + 8 <= end:
+            cid = buf[p:p + 4]
+            csz = struct.unpack_from("<I", buf, p + 4)[0]
+            body = p + 8
+            if cid == b"LIST":
+                ltype = buf[body:body + 4]
+                parse_list(buf, body + 4, body + csz)
+            elif cid == b"avih":
+                avih = struct.unpack_from("<14I", buf, body)
+            elif cid == b"strh":
+                fcc = buf[body:body + 4]
+                cur_stream = fcc
+                vals = struct.unpack_from("<4s4sIHHIIIIIIIiIhhhh", buf, body)
+                if fcc == b"vids":
+                    vids_strh = vals
+                elif fcc == b"auds":
+                    auds_strh = vals
+            elif cid == b"strf":
+                if cur_stream == b"vids":
+                    vids_strf = struct.unpack_from("<IiiHHIIiiII", buf, body)
+                elif cur_stream == b"auds":
+                    auds_strf = struct.unpack_from("<HHIIHH", buf, body)
+            p = body + csz + (csz & 1)
+
+    while pos + 8 <= len(data):
+        cid = data[pos:pos + 4]
+        csz = struct.unpack_from("<I", data, pos + 4)[0]
+        body = pos + 8
+        if cid == b"LIST":
+            ltype = data[body:body + 4]
+            if ltype == b"hdrl":
+                parse_list(data, body + 4, body + csz)
+            elif ltype == b"movi":
+                movi_pos = body
+                mp = body + 4
+                mend = body + csz
+                while mp + 8 <= mend:
+                    mcid = data[mp:mp + 4]
+                    mcsz = struct.unpack_from("<I", data, mp + 4)[0]
+                    if mcid == b"00dc":
+                        video_chunks.append((mp - movi_pos, data[mp + 8:mp + 8 + mcsz]))
+                    elif mcid == b"01wb":
+                        audio_chunks.append((mp - movi_pos, data[mp + 8:mp + 8 + mcsz]))
+                    mp += 8 + mcsz + (mcsz & 1)
+        elif cid == b"idx1":
+            for off in range(body, body + csz, 16):
+                idx_entries.append(struct.unpack_from("<4sIII", data, off))
+        pos = body + csz + (csz & 1)
+
+    # Verify AVIMAINHEADER
+    assert avih is not None
+    assert avih[4] == 3    # dwTotalFrames
+    assert avih[6] == 2    # dwStreams
+    assert avih[8] == 752  # dwWidth
+    assert avih[9] == 480  # dwHeight
+
+    # Verify video stream header + BITMAPINFOHEADER
+    assert vids_strh is not None and vids_strh[1] == b"DIB "
+    assert vids_strh[6] == 1001 and vids_strh[7] == 60000  # 59.94 fps NTSC
+    assert vids_strh[9] == 3
+    assert vids_strf is not None
+    assert vids_strf[1] == 752 and vids_strf[2] == 480 and vids_strf[4] == 24 and vids_strf[5] == 0
+
+    # Verify audio stream header + WAVEFORMATEX (48 kHz 16-bit stereo PCM)
+    assert auds_strh is not None and auds_strh[7] == 48000 and auds_strh[9] >= 2000
+    assert auds_strf == (1, 2, 48000, 192000, 4, 16)
+
+    # Verify 3 full BGR24 frames + synchronized audio + idx1 integrity
+    assert len(video_chunks) == 3
+    assert all(len(c[1]) == 752 * 480 * 3 for c in video_chunks)
+    assert len(audio_chunks) >= 3
+    assert len(idx_entries) == len(video_chunks) + len(audio_chunks)
+    assert idx_entries[0][0] == b"00dc" and idx_entries[0][2] == video_chunks[0][0]
+
+    # Verify last AVI frame pixels (bottom-up BGR24) match the PNG screenshot (top-down RGB24)
+    img = Image.open(png_path)
+    last_bgr = video_chunks[-1][1]
+    for (x, y) in ((80, 100), (240, 100), (420, 100), (620, 100)):
+        avi_row = 479 - y
+        idx = (avi_row * 752 + x) * 3
+        b, g, r = last_bgr[idx], last_bgr[idx + 1], last_bgr[idx + 2]
+        assert (r, g, b) == img.getpixel((x, y)), f"Pixel mismatch at ({x},{y})"
+

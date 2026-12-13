@@ -192,7 +192,7 @@ lint:
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module mindset_top $(CORE_SRCS)
 	$(VERILATOR) --lint-only $(VFLAGS) -GUSE_EXT_RAM="1'b1" --top-module mindset_top $(CORE_SRCS)
 
-$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp imgui_overlay.hpp ntsc_composite.hpp rs232_bridge.hpp $(IMGUI_SRCS)
+$(SIM_BIN): $(CORE_SRCS) sim_main.cpp sdl_frontend.hpp imgui_overlay.hpp ntsc_composite.hpp rs232_bridge.hpp video_recorder.hpp $(IMGUI_SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build $(TRACE_VFLAGS) -j 0 \
 		--Mdir $(BUILD_DIR) \

@@ -91,8 +91,13 @@ struct UiState {
     bool req_alt_reset = false;
     bool req_sys_config = false;
     bool req_screenshot = false;
+    bool req_record_toggle = false;
     bool req_swap_floppies = false;
     bool req_quit = false;
+
+    bool recording = false;
+    uint32_t recorded_frames = 0;
+    std::string record_path;
 
     int req_mount_floppy_drv = -1;
     std::string req_mount_floppy_path;
@@ -277,6 +282,9 @@ private:
                 if (ImGui::MenuItem("Save Screenshot (PNG)", "Ctrl+Shift+S")) {
                     ui.req_screenshot = true;
                 }
+                if (ImGui::MenuItem(ui.recording ? "Stop Video Recording" : "Start Video Recording (AVI)", "Ctrl+Shift+V")) {
+                    ui.req_record_toggle = true;
+                }
                 if (ImGui::MenuItem("Hide UI Overlay", "Ctrl+Shift+O")) {
                     ui.overlay_visible = false;
                 }
@@ -337,11 +345,17 @@ private:
             }
 
             // Compact right-aligned live status strip on the menu bar
-            const float right_w = ui.paused ? 310.0f : 250.0f;
+            const float right_w = 250.0f + (ui.paused ? 60.0f : 0.0f) + (ui.recording ? 90.0f : 0.0f);
             float avail = ImGui::GetContentRegionAvail().x;
             if (avail > right_w) {
                 ImGui::SameLine(ImGui::GetCursorPosX() + avail - right_w);
             } else {
+                ImGui::SameLine();
+            }
+            if (ui.recording) {
+                const uint32_t total_sec = (ui.recorded_frames * 1001U) / 60000U;
+                ImGui::TextColored(ImVec4(1.0f, 0.22f, 0.22f, 1.0f), "[REC %02u:%02u]",
+                                   total_sec / 60U, total_sec % 60U);
                 ImGui::SameLine();
             }
             if (ui.paused) {
@@ -387,7 +401,16 @@ private:
             draw_led_dot("[HD C]",  ui.led_hd,      ImVec4(1.00f, 0.55f, 0.20f, 1.0f));
 
             ImGui::Separator();
+            if (ui.recording) {
+                const uint32_t total_sec = (ui.recorded_frames * 1001U) / 60000U;
+                ImGui::TextColored(ImVec4(1.0f, 0.30f, 0.30f, 1.0f),
+                                   "Recording: %s (%u frames, %02u:%02u)",
+                                   basename_cstr(ui.record_path), ui.recorded_frames,
+                                   total_sec / 60U, total_sec % 60U);
+            }
             if (ImGui::Button(ui.paused ? "Resume" : "Pause")) ui.paused = !ui.paused;
+            ImGui::SameLine();
+            if (ImGui::Button(ui.recording ? "Stop Rec" : "Record")) ui.req_record_toggle = true;
             ImGui::SameLine();
             if (ImGui::Button("Sys Config")) ui.req_sys_config = true;
             ImGui::SameLine();
@@ -514,6 +537,7 @@ private:
             ImGui::BulletText("Ctrl+Shift+M : Mute / Unmute Audio");
             ImGui::BulletText("Ctrl+Shift+R : Hard Reset");
             ImGui::BulletText("Ctrl+Shift+S : Save PNG Screenshot");
+            ImGui::BulletText("Ctrl+Shift+V : Start / Stop Video Recording (AVI)");
             ImGui::BulletText("Ctrl+Shift+X : Swap Floppy A <-> B");
             ImGui::BulletText("Ctrl+Shift+Q : Quit");
         }

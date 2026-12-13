@@ -153,6 +153,7 @@ public:
     bool alt_reset_requested = false;
     bool sys_config_requested = false;
     bool screenshot_requested = false;
+    bool record_toggle_requested = false;
     bool composite_toggle_requested = false;
     bool swap_floppies_requested = false;
     bool pause_toggle_requested = false;
@@ -488,6 +489,9 @@ public:
                             break;
                         } else if (sc == SDL_SCANCODE_S) {
                             screenshot_requested = true;
+                            break;
+                        } else if (sc == SDL_SCANCODE_V) {
+                            record_toggle_requested = true;
                             break;
                         } else if (sc == SDL_SCANCODE_X) {
                             swap_floppies_requested = true;

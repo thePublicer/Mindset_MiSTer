@@ -106,6 +106,7 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 - `--gui` (or `--sdl`) / `--scale <N>` / `--mouse-grab` / `--no-imgui`: Open real-time SDL2 window, set integer scale, capture mouse at startup, or disable the Dear ImGui overlay
 - `--composite` (or `--ntsc`) / `--ntsc-hue <deg>`: Enable optional NTSC composite color-artifact & CRT gamma preview filter (default hue `0°`)
 - `--no-audio` / `--audio-rate <Hz>` / `--wav <out.wav>`: Disable live audio, select sample rate (default `48000`), or record stereo 16-bit PCM WAV
+- `--record <out.avi|mp4>` (alias `--video`): Record `752×480` video at exact NTSC `59.94 fps` (`60000/1001`) + synchronized 16-bit stereo PCM audio (including active `--composite` filter). `.avi` writes natively with zero external dependencies; `.mp4`, `.mkv`, `.mov`, `.webm`, and `.gif` automatically transcode via `ffmpeg` on close (falling back to `.avi` if `ffmpeg` is not installed)
 - `--cycles <N>` / `--frames <N>` / `--stop-on-hlt` / `--screenshot <out.png>` / `--trace <out.vcd>`: Headless simulation limits and output capture
 - `--log-io`, `--log-fdc`, `--log-pcb`, `--log-vdp`, `--log-gcp`, `--log-snd`, `--log-rs232`, `--log-sasi`: Print subsystem I/O and diagnostic traces to stdout
 
@@ -125,6 +126,7 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
   - `Ctrl+Shift+M`: Toggle audio mute
   - `Ctrl+Shift+R`: Hard reset Mindset
   - `Ctrl+Shift+S`: Save PNG snapshot (`mindset_snap_NNNN.png`)
+  - `Ctrl+Shift+V`: Start / stop video + stereo audio recording (`mindset_rec_NNNN.avi`, also in ImGui **Machine → Start/Stop Video Recording** with live `[REC MM:SS]` indicator)
   - `Ctrl+Shift+X`: Swap Floppy `A:` ↔ `B:` at runtime
   - `Ctrl+Shift+Q`: Quit simulator
 
@@ -137,7 +139,7 @@ make -C sim lint
 # Build Verilator C++ simulator
 make -C sim sim
 
-# Run full verification suite (lint + 40 cocotb unit/system tests + 12 pytest tests)
+# Run full verification suite (lint + 40 cocotb unit/system tests + 13 pytest tests)
 make -C sim test
 ```
 
@@ -146,7 +148,7 @@ Headless capture example:
 ./sim/build/Vmindset_top \
   --bios boot.rom \
   --floppy-a dos.img \
-  --frames 60 --composite --screenshot frame.png --wav audio.wav
+  --frames 60 --composite --screenshot frame.png --record capture.avi --wav audio.wav
 ```
 
 ## See Also
