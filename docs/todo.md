@@ -9,10 +9,8 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 - [x] **Mindset 2 (M1500 / Mindset II) BIOS compatibility**
   - Reverse-engineered `mindset2bios210lo.bin` + `mindset2bios210hi.bin` (`V2.10`): 64 KB BIOS (`0xF0000–0xFFFFF`), 512 KB System RAM probe, 64 KB dual-bank VRAM (`0xB0000`/`0xB8000` with VDP `wreg=5`/`rreg=5` bit 11 `0x0800` bank flip), and built-in SASI Fixed Disk BIOS (`306`-cyl table).
   - Implemented [`rtl/mindset_ddram.sv`](../rtl/mindset_ddram.sv) (512 KB System RAM in DE10-Nano DDR3 `0x3000_0000`), VDP `vram_bank_hi` / 64 KB VRAM, 64 KB / 70 KB BIOS auto-detection, OSD `Machine Profile`, and `--mindset2`/`--m1001`/`--ram-kb`/`--vram-kb` simulator flags; verified live V2.10 POST (`RAM = 512k bytes`), 256K/32K override, standalone `C:` boot without Cart 1, and automated `cocotb`/`pytest` tests.
-- [ ] **Optional `8.000 MHz` 80186 CPU clock toggle**
-  - Add optional overclock/turbo speed switch (`6.000 MHz` authentic vs. `8.000 MHz`) once real-hardware timing closure on DE10-Nano is verified.
-- [ ] **Earlier M1001 BIOS revisions**
-  - Test v1.0 / v1.3 / v1.5 M1001 BIOS dumps (if available) to ensure POST, timer calibration, and System Configuration work across revisions.
+- [x] ~~**Optional `8.000 MHz` 80186 CPU clock toggle**~~ *(Dropped — keeping authentic `6.000 MHz` 80186 timing)*
+- [x] ~~**Earlier M1001 BIOS revisions**~~ *(Unavailable — earlier v1.0 / v1.3 / v1.5 M1001 BIOS dumps could not be found)*
 
 ## Storage & Boot Verification
 
@@ -37,6 +35,8 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 
 - [ ] **Broader Mindset software testing**
   - Test classic Mindset graphics & creative titles (**Lumena**, **4-Point Graphics**, **Time Arts**, **Art Designer**, Mindset demos) and verify running them directly from `C:`.
+- [ ] **Verify sound output**
+  - Verify built-in mono 8042 Sound MCU audio (beeps, music/tone synthesis, volume/filter levels, and live SDL2 + `--wav` capture) with real Mindset software and demos.
 - [ ] **Stereo Sound Module verification**
   - Test Slot 0 Stereo Sound (`--stereo`, ID `0x13`) with stereo-aware Mindset software and verify L/R channel separation and filter balance.
 - [ ] **RS-232 Serial Module end-to-end testing**
