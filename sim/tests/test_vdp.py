@@ -282,3 +282,41 @@ async def test_vdp_modes_palette_and_interrupts(dut):
     assert irq1_479 == 0, "Expected irq_vblank low on scanline 479"
     assert irq1_480 == 1 and irq1_482 == 1, "Expected irq_vblank high on scanlines 480..482"
     assert irq1_483 == 0, "Expected irq_vblank deasserted by scanline 483 (~95 us pulse)"
+
+
+@cocotb.test()
+async def test_vdp_reg5_readback_and_bank_hi(dut):
+    """Verify VDP wreg/rreg 5 genlock_ctrl readback (preserving bit 7 ready) and vram_bank_hi."""
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
+    await reset_vdp(dut)
+
+    # Select rreg=5, wreg=5 via dispctrl (0x8322 = 0x0055)
+    await vdp_write(dut, 1, 0x0055)
+    assert await vdp_read(dut, 0) == 0x0080
+    assert int(dut.vram_bank_hi.value) == 0
+
+    # Full 16-bit write sets genlock_ctrl[11] -> vram_bank_hi = 1 and reads back with bit 7 | 1
+    await vdp_write(dut, 0, 0x0800)
+    await ReadOnly()
+    assert int(dut.vram_bank_hi.value) == 1
+    await RisingEdge(dut.clk)
+    assert await vdp_read(dut, 0) == 0x0880
+
+    # Partial high-byte and low-byte writes preserve other lane
+    await vdp_write(dut, 0, 0x0200, bytesel=0b10)
+    assert int(dut.vram_bank_hi.value) == 0
+    assert await vdp_read(dut, 0) == 0x0280
+
+    await vdp_write(dut, 0, 0x0015, bytesel=0b01)
+    assert await vdp_read(dut, 0) == 0x0295
+
+    # Read-modify-write XOR 0x0800 (matching Mindset II BIOS F000:4037 page flip)
+    cur = await vdp_read(dut, 0)
+    await vdp_write(dut, 0, cur ^ 0x0800)
+    assert int(dut.vram_bank_hi.value) == 1
+    assert await vdp_read(dut, 0) == 0x0A95
+
+    cur = await vdp_read(dut, 0)
+    await vdp_write(dut, 0, cur ^ 0x0800)
+    assert int(dut.vram_bank_hi.value) == 0
+    assert await vdp_read(dut, 0) == 0x0295

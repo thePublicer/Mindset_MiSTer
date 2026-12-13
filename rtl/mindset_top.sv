@@ -13,26 +13,25 @@
 //    - Intel i8272A Floppy Disk Controller (0x8050-0x8062, dual 360 KB DD drives)
 //    - Unified multi-master Memory arbiter (DMA > GCP > CPU) & I/O arbiter (DMA > CPU)
 //    - Mindset memory map:
-//        0x00000 - 0x3FFFF : 256 KB System RAM (BRAM)
-//        0xB8000 - 0xBFFFF :  32 KB Dual-Port VRAM (BRAM)
-//        0xF8000 - 0xFFFFF :  32 KB BIOS ROM (BRAM, loaded via ioctl)
+//        0x00000 - 0x7FFFF : 256/512 KB System RAM (BRAM or MiSTer DDR3)
+//        0xB0000 - 0xBFFFF :  32/64 KB Dual-Port VRAM (BRAM)
+//        0xF0000 - 0xFFFFF :  32/64 KB BIOS ROM (BRAM, loaded via ioctl)
 //    - Progressive 752x480 @ 59.94 Hz (640x400 active window) video timing
 //============================================================================
 
 `default_nettype none
 
 module mindset_top #(
-    parameter bit CPU_6MHZ_PACING = 1'b1
+    parameter bit CPU_6MHZ_PACING = 1'b1,
+    parameter bit USE_EXT_RAM     = 1'b0
 ) (
     input  logic        clk_sys,
     input  logic        reset,
 
     // ROM download interface (hps_io ioctl)
-    //   Supports both concatenated 38 KB boot.rom on index 0:
-    //     0x0000-0x7FFF: 32 KB Main BIOS
-    //     0x8000-0x87FF:  2 KB System i8042 ROM (253002-001.u17)
-    //     0x8800-0x8FFF:  2 KB Sound i8042 ROM  (253006-001.u16)
-    //     0x9000-0x97FF:  2 KB Keyboard i8749 ROM (kbd_v3.0.bin)
+    //   Supports concatenated 38 KB M1001 boot.rom AND 70 KB Mindset II boot.rom on index 0:
+    //     M1001 (38 KB):  0x0000-0x7FFF BIOS (32 KB), 0x8000-0x97FF Sys/Snd/Kbd MCUs (3x 2 KB)
+    //     Mindset II (70 KB): 0x0000-0xFFFF BIOS (64 KB), 0x10000-0x117FF Sys/Snd/Kbd MCUs (3x 2 KB)
     //   and separate ioctl indices: 0=BIOS, 1=Sys, 2=Sound, 3=Kbd,
     //   4=Cart 1 (0x80000, up to 64 KB + optional 4 KB NVRAM at +0x10000),
     //   5=Cart 2 (0xC0000, up to 32 KB + optional 4 KB NVRAM at +0x10000),
@@ -54,6 +53,8 @@ module mindset_top #(
     input  logic        sasi_en,
     input  logic [1:0]  cart_nvram_en,
     input  logic        sys_nvram_en,   // 1 = battery-backed System MCU NVRAM/RTC (skip Power Fail)
+    input  logic [1:0]  ram_cfg,        // 0=Auto by BIOS, 1=256 KB, 2=512 KB
+    input  logic [1:0]  vram_cfg,       // 0=Auto by BIOS, 1=32 KB, 2=64 KB
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [64:0] rtc,            // MiSTer hps_io BCD RTC ([64]=toggle, [55:0]=dow..sec)
     /* verilator lint_on UNUSEDSIGNAL */
@@ -63,6 +64,17 @@ module mindset_top #(
     input  logic [1:0]  cart_nv_rd_sel, // 0=Cart1 64KB, 1=Cart1 4KB, 2=Cart2 32KB, 3=Cart2 4KB
     input  logic [15:0] cart_nv_rd_addr,
     output logic [7:0]  cart_nv_rd_data,
+
+    // External System RAM interface (active when USE_EXT_RAM=1, e.g. MiSTer DDR3)
+    output logic        ext_ram_req,
+    output logic [18:1] ext_ram_addr,
+    output logic        ext_ram_wr,
+    output logic [1:0]  ext_ram_be,
+    output logic [15:0] ext_ram_wdata,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [15:0] ext_ram_rdata,
+    input  logic        ext_ram_ack,
+    /* verilator lint_on UNUSEDSIGNAL */
 
     // Optional Slot 1 RS-232 Serial pins (MiSTer UART_*)
     input  logic        uart_rxd,
@@ -125,7 +137,8 @@ module mindset_top #(
     output logic        dbg_mem_wr,
     output logic [15:0] dbg_last_io_addr,
     output logic [15:0] dbg_last_io_data,
-    output logic        dbg_cpu_halted
+    output logic        dbg_cpu_halted,
+    output logic        dbg_bios_64k
 );
 
     // -------------------------------------------------------------------------
@@ -477,22 +490,41 @@ module mindset_top #(
         endcase
     end
 
-    logic dma_mem_ack;
-    assign dma_mem_ack   = mem_busy && (mem_owner_r == MEM_OWNER_DMA);
-    assign gcp_mem_ack   = mem_busy && (mem_owner_r == MEM_OWNER_GCP);
-    assign cpu_mem_ack   = mem_busy && (mem_owner_r == MEM_OWNER_CPU);
+    logic        mem_done;
+    logic [2:0]  mem_region_r;
+    logic        dma_mem_ack;
+    assign dma_mem_ack   = mem_done && (mem_owner_r == MEM_OWNER_DMA);
+    assign gcp_mem_ack   = mem_done && (mem_owner_r == MEM_OWNER_GCP);
+    assign cpu_mem_ack   = mem_done && (mem_owner_r == MEM_OWNER_CPU);
     assign cpu_mem_rdata = mem_rdata;
 
     // -------------------------------------------------------------------------
-    // Mindset Memory Map (16-bit word-addressed BRAMs)
-    //   0x00000 - 0x3FFFF : 256 KB System RAM (131072 x 16-bit)
+    // Mindset Memory Map (16-bit word-addressed BRAMs / DDR3 System RAM)
+    //   0x00000 - 0x7FFFF : 256/512 KB System RAM (BRAM or external DDR3)
     //   0x80000 - 0x8FFFF :  64 KB Front Cart 1 ROM / NVRAM (Left slot)
     //   0x90000 - 0x9FFFF :   4 KB Front Cart 1 Hybrid NVRAM (mirrored in 64 KB)
-    //   0xB8000 - 0xBFFFF :  32 KB Video RAM  ( 16384 x 16-bit, dual-port)
+    //   0xB0000 - 0xBFFFF :  32/64 KB Video RAM (dual-port, VDP wreg 5 [11] selects bank)
     //   0xC0000 - 0xCFFFF :  32 KB Front Cart 2 ROM / NVRAM (Right slot, mirrored)
     //   0xD0000 - 0xDFFFF :   4 KB Front Cart 2 Hybrid NVRAM (mirrored in 64 KB)
-    //   0xF8000 - 0xFFFFF :  32 KB BIOS ROM   ( 16384 x 16-bit)
+    //   0xF0000 - 0xFFFFF :  32/64 KB BIOS ROM (auto-sized from ioctl_index == 0)
     // -------------------------------------------------------------------------
+    logic bios_is_64k = 1'b0;
+    always_ff @(posedge clk_sys) begin
+        // Persist across soft reset; update only when index 0 BIOS is downloaded
+        if (ioctl_download && ioctl_wr && (ioctl_index == 8'd0)) begin
+            if (ioctl_addr == 25'd0)
+                bios_is_64k <= 1'b0;
+            else if (ioctl_addr >= 25'h09800)
+                bios_is_64k <= 1'b1;
+        end
+    end
+    assign dbg_bios_64k = bios_is_64k;
+
+    logic eff_ram_512k;
+    logic eff_vram_64k;
+    assign eff_ram_512k = (ram_cfg == 2'd0)  ? bios_is_64k : (ram_cfg == 2'd2);
+    assign eff_vram_64k = (vram_cfg == 2'd0) ? bios_is_64k : (vram_cfg == 2'd2);
+
     logic sel_ram;
     logic sel_vram;
     logic sel_rom;
@@ -503,81 +535,107 @@ module mindset_top #(
     logic cart1_loaded;
     logic cart2_loaded;
 
-    assign sel_ram      = (mem_addr[19:18] == 2'b00);       // 0x00000 - 0x3FFFF
+    assign sel_ram      = eff_ram_512k ? (mem_addr[19] == 1'b0)    : (mem_addr[19:18] == 2'b00);
     assign sel_cart1    = (mem_addr[19:16] == 4'h8) && (cart1_loaded || cart_nvram_en[0]);
     assign sel_cart1_nv = (mem_addr[19:16] == 4'h9) && (cart1_loaded && cart_nvram_en[0]);
-    assign sel_vram     = (mem_addr[19:15] == 5'b10111);    // 0xB8000 - 0xBFFFF
+    assign sel_vram     = eff_vram_64k ? (mem_addr[19:16] == 4'hB) : (mem_addr[19:15] == 5'b10111);
     assign sel_cart2    = (mem_addr[19:16] == 4'hC) && (cart2_loaded || cart_nvram_en[1]);
     assign sel_cart2_nv = (mem_addr[19:16] == 4'hD) && (cart2_loaded && cart_nvram_en[1]);
-    assign sel_rom      = (mem_addr[19:15] == 5'b11111);    // 0xF8000 - 0xFFFFF
+    assign sel_rom      = bios_is_64k  ? (mem_addr[19:16] == 4'hF) : (mem_addr[19:15] == 5'b11111);
 
-    // 256 KB System RAM (byte-lane split for clean M10K BRAM inference)
-    logic [7:0] sys_ram_lo [0:131071];
-    logic [7:0] sys_ram_hi [0:131071];
-    logic [7:0] ram_q_lo, ram_q_hi;
+    // 256/512 KB System RAM (on-chip BRAM for simulation, or external DDR3 on MiSTer)
+    logic [18:1] ram_word_addr;
+    logic [7:0]  ram_q_lo, ram_q_hi;
+    assign ram_word_addr = eff_ram_512k ? mem_addr[18:1] : {1'b0, mem_addr[17:1]};
 
-    always_ff @(posedge clk_sys) begin
-        if (mem_access && sel_ram && mem_wr_en && mem_bytesel[0])
-            sys_ram_lo[mem_addr[17:1]] <= mem_wdata[7:0];
-        ram_q_lo <= sys_ram_lo[mem_addr[17:1]];
-    end
+    generate
+        if (!USE_EXT_RAM) begin : g_internal_ram
+            logic [7:0] sys_ram_lo [0:262143];
+            logic [7:0] sys_ram_hi [0:262143];
 
-    always_ff @(posedge clk_sys) begin
-        if (mem_access && sel_ram && mem_wr_en && mem_bytesel[1])
-            sys_ram_hi[mem_addr[17:1]] <= mem_wdata[15:8];
-        ram_q_hi <= sys_ram_hi[mem_addr[17:1]];
-    end
+            always_ff @(posedge clk_sys) begin
+                if (mem_access && sel_ram && mem_wr_en && mem_bytesel[0])
+                    sys_ram_lo[ram_word_addr] <= mem_wdata[7:0];
+                ram_q_lo <= sys_ram_lo[ram_word_addr];
+            end
 
-    // 32 KB Dual-Port Video RAM (Port A: CPU/DMA/GCP, Port B: VDP scanout)
-    logic [7:0]  vram_lo [0:16383];
-    logic [7:0]  vram_hi [0:16383];
+            always_ff @(posedge clk_sys) begin
+                if (mem_access && sel_ram && mem_wr_en && mem_bytesel[1])
+                    sys_ram_hi[ram_word_addr] <= mem_wdata[15:8];
+                ram_q_hi <= sys_ram_hi[ram_word_addr];
+            end
+
+            assign ext_ram_req   = 1'b0;
+            assign ext_ram_addr  = 18'd0;
+            assign ext_ram_wr    = 1'b0;
+            assign ext_ram_be    = 2'b00;
+            assign ext_ram_wdata = 16'h0000;
+        end else begin : g_external_ram
+            assign ext_ram_req   = !cpu_reset && mem_access && sel_ram;
+            assign ext_ram_addr  = ram_word_addr;
+            assign ext_ram_wr    = mem_wr_en;
+            assign ext_ram_be    = mem_bytesel;
+            assign ext_ram_wdata = mem_wdata;
+            assign {ram_q_hi, ram_q_lo} = ext_ram_rdata;
+        end
+    endgenerate
+
+    // 32/64 KB Dual-Port Video RAM (Port A: CPU/DMA/GCP, Port B: VDP scanout)
+    logic [7:0]  vram_lo [0:32767];
+    logic [7:0]  vram_hi [0:32767];
     logic [7:0]  vram_q_lo, vram_q_hi;
     logic [13:0] vdp_vram_addr;
+    logic        vdp_vram_bank_hi;
+    logic [14:0] vdp_vram_addr_full;
     logic [15:0] vdp_vram_data;
+
+    assign vdp_vram_addr_full = {eff_vram_64k ? vdp_vram_bank_hi : 1'b1, vdp_vram_addr};
 
     always_ff @(posedge clk_sys) begin
         if (mem_access && sel_vram && mem_wr_en && mem_bytesel[0])
-            vram_lo[mem_addr[14:1]] <= mem_wdata[7:0];
-        vram_q_lo <= vram_lo[mem_addr[14:1]];
+            vram_lo[mem_addr[15:1]] <= mem_wdata[7:0];
+        vram_q_lo <= vram_lo[mem_addr[15:1]];
     end
 
     always_ff @(posedge clk_sys) begin
         if (mem_access && sel_vram && mem_wr_en && mem_bytesel[1])
-            vram_hi[mem_addr[14:1]] <= mem_wdata[15:8];
-        vram_q_hi <= vram_hi[mem_addr[14:1]];
+            vram_hi[mem_addr[15:1]] <= mem_wdata[15:8];
+        vram_q_hi <= vram_hi[mem_addr[15:1]];
     end
 
     always_ff @(posedge clk_sys) begin
-        vdp_vram_data <= {vram_hi[vdp_vram_addr], vram_lo[vdp_vram_addr]};
+        vdp_vram_data <= {vram_hi[vdp_vram_addr_full], vram_lo[vdp_vram_addr_full]};
     end
 
-    // 32 KB BIOS ROM + 3x 2 KB MCU ROMs (writable via ioctl_download)
-    logic [7:0] bios_rom_lo [0:16383];
-    logic [7:0] bios_rom_hi [0:16383];
-    logic [7:0] rom_q_lo, rom_q_hi;
-    logic       bios_dl_wr;
-    logic       syscpu_rom_wr;
-    logic       sndcpu_rom_wr;
-    logic       kbdcpu_rom_wr;
-    logic       cart1_dl_wr;
-    logic       cart1_pure_nv_dl_wr;
-    logic       cart1_nv_dl_wr;
-    logic       cart2_dl_wr;
-    logic       cart2_pure_nv_dl_wr;
-    logic       cart2_nv_dl_wr;
-    logic       sys_nvram_dl_wr;
+    // 32/64 KB BIOS ROM + 3x 2 KB MCU ROMs (writable via ioctl_download)
+    logic [7:0]  bios_rom_lo [0:32767];
+    logic [7:0]  bios_rom_hi [0:32767];
+    logic [7:0]  rom_q_lo, rom_q_hi;
+    logic [14:0] bios_rd_addr;
+    logic        bios_dl_wr;
+    logic        syscpu_rom_wr;
+    logic        sndcpu_rom_wr;
+    logic        kbdcpu_rom_wr;
+    logic        cart1_dl_wr;
+    logic        cart1_pure_nv_dl_wr;
+    logic        cart1_nv_dl_wr;
+    logic        cart2_dl_wr;
+    logic        cart2_pure_nv_dl_wr;
+    logic        cart2_nv_dl_wr;
+    logic        sys_nvram_dl_wr;
 
-    assign bios_dl_wr          = ioctl_download && ioctl_wr && (ioctl_index == 8'd0) && (ioctl_addr[24:15] == 10'd0);
+    assign bios_rd_addr        = bios_is_64k ? mem_addr[15:1] : {1'b0, mem_addr[14:1]};
+    assign bios_dl_wr          = ioctl_download && ioctl_wr && (ioctl_index == 8'd0) && (ioctl_addr[24:16] == 9'd0);
     assign syscpu_rom_wr       = ioctl_download && ioctl_wr && (
-                                     ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0010)) ||
+                                     ((ioctl_index == 8'd0) && ((ioctl_addr[24:11] == 14'h0010) || (ioctl_addr[24:11] == 14'h0020))) ||
                                      ((ioctl_index == 8'd1) && (ioctl_addr[24:11] == 14'd0))
                                  );
     assign sndcpu_rom_wr       = ioctl_download && ioctl_wr && (
-                                     ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0011)) ||
+                                     ((ioctl_index == 8'd0) && ((ioctl_addr[24:11] == 14'h0011) || (ioctl_addr[24:11] == 14'h0021))) ||
                                      ((ioctl_index == 8'd2) && (ioctl_addr[24:11] == 14'd0))
                                  );
     assign kbdcpu_rom_wr       = ioctl_download && ioctl_wr && (
-                                     ((ioctl_index == 8'd0) && (ioctl_addr[24:11] == 14'h0012)) ||
+                                     ((ioctl_index == 8'd0) && ((ioctl_addr[24:11] == 14'h0012) || (ioctl_addr[24:11] == 14'h0022))) ||
                                      ((ioctl_index == 8'd3) && (ioctl_addr[24:11] == 14'd0))
                                  );
     assign cart1_dl_wr         = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:16] == 9'd0);
@@ -597,14 +655,14 @@ module mindset_top #(
 
     always_ff @(posedge clk_sys) begin
         if (bios_dl_wr && !ioctl_addr[0])
-            bios_rom_lo[ioctl_addr[14:1]] <= ioctl_dout;
-        rom_q_lo <= bios_rom_lo[mem_addr[14:1]];
+            bios_rom_lo[ioctl_addr[15:1]] <= ioctl_dout;
+        rom_q_lo <= bios_rom_lo[bios_rd_addr];
     end
 
     always_ff @(posedge clk_sys) begin
         if (bios_dl_wr && ioctl_addr[0])
-            bios_rom_hi[ioctl_addr[14:1]] <= ioctl_dout;
-        rom_q_hi <= bios_rom_hi[mem_addr[14:1]];
+            bios_rom_hi[ioctl_addr[15:1]] <= ioctl_dout;
+        rom_q_hi <= bios_rom_hi[bios_rd_addr];
     end
 
     // Front Cartridge Slot 1 (Left): 64 KB ROM / NVRAM (0x80000-0x8FFFF) + 4 KB Hybrid NVRAM (0x90000-0x90FFF)
@@ -718,14 +776,15 @@ module mindset_top #(
         endcase
     end
 
-    // Memory arbiter busy + region tracking (1-cycle synchronous latency)
-    logic [2:0] mem_region_r;
+    // Memory arbiter busy + region tracking (1-cycle BRAM, multi-cycle DDR3 when USE_EXT_RAM=1)
+    assign mem_done = mem_busy && ((USE_EXT_RAM && (mem_region_r == 3'd1)) ? ext_ram_ack : 1'b1);
+
     always_ff @(posedge clk_sys) begin
         if (cpu_reset) begin
             mem_busy     <= 1'b0;
             mem_owner_r  <= MEM_OWNER_NONE;
             mem_region_r <= 3'd0;
-        end else if (mem_busy) begin
+        end else if (mem_done) begin
             mem_busy    <= 1'b0;
             mem_owner_r <= MEM_OWNER_NONE;
         end else if (mem_access) begin
@@ -1077,6 +1136,7 @@ module mindset_top #(
         .io_rdata     (vdp_io_rdata),
         .io_ack       (vdp_io_ack),
         .vram_addr    (vdp_vram_addr),
+        .vram_bank_hi (vdp_vram_bank_hi),
         .vram_rdata   (vdp_vram_data),
         .irq_vblank   (vdp_irq_vblank),
         .irq_scanline (vdp_irq_scanline),

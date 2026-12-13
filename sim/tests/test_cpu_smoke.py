@@ -17,6 +17,8 @@ async def load_rom_and_boot(
     sys_nvram_en: int = 0,
     rtc: int = 0,
     sys_nvram: bytes | None = None,
+    ram_cfg: int = 0,
+    vram_cfg: int = 0,
 ):
     dut.reset.value = 1
     dut.ioctl_download.value = 0
@@ -32,11 +34,15 @@ async def load_rom_and_boot(
     dut.sasi_en.value = 1
     dut.cart_nvram_en.value = cart_nvram_en
     dut.sys_nvram_en.value = sys_nvram_en
+    dut.ram_cfg.value = ram_cfg
+    dut.vram_cfg.value = vram_cfg
     dut.rtc.value = rtc
     dut.sys_nvram_raddr.value = 0
     dut.cart_nv_rd_en.value = 0
     dut.cart_nv_rd_sel.value = 0
     dut.cart_nv_rd_addr.value = 0
+    dut.ext_ram_rdata.value = 0
+    dut.ext_ram_ack.value = 0
     dut.uart_rxd.value = 1
     dut.uart_cts.value = 0
     dut.uart_dsr.value = 0
@@ -53,7 +59,7 @@ async def load_rom_and_boot(
     for _ in range(4):
         await RisingEdge(dut.clk_sys)
 
-    # Index 0: BIOS (0x0000..0x7FFF) + optional System MCU ROM at concatenated offset 0x8000
+    # Index 0: BIOS (32 KB or 64 KB) + optional System MCU ROM (0x8000 for 32K, 0x10000 for 64K)
     dut.ioctl_download.value = 1
     dut.ioctl_index.value = 0
     for r in ranges:
@@ -63,8 +69,9 @@ async def load_rom_and_boot(
             dut.ioctl_wr.value = 1
             await RisingEdge(dut.clk_sys)
     if sys_rom is not None:
+        sys_base = 0x10000 if len(rom) > 0x9800 else 0x8000
         for i, b in enumerate(sys_rom):
-            dut.ioctl_addr.value = 0x8000 + i
+            dut.ioctl_addr.value = sys_base + i
             dut.ioctl_dout.value = b
             dut.ioctl_wr.value = 1
             await RisingEdge(dut.clk_sys)
@@ -1254,5 +1261,110 @@ async def test_system_nvram_and_rtc(dut):
     assert res3[0x907E] == 0x01 and res3[0x9080] == 0x01, f"Expected cold-reset 0x01 in power-fail mode, got {res3}"
 
 
+def build_mindset2_probe_rom() -> bytes:
+    """Build a 64 KB BIOS ROM (0xF0000-0xFFFFF) probing 64K ROM, 512K RAM, and 64K VRAM."""
+    rom = bytearray(b"\xFF" * 0x10000)
+
+    def out16(buf: bytearray, port: int, reg_load: bytes | None = None):
+        if reg_load is not None:
+            buf.extend(reg_load)
+        buf.extend(bytes([0xBA]) + struct.pack("<H", port))
+        buf.extend(bytes([0xEF]))  # out dx, ax
+
+    code = bytearray()
+    # Read 16-bit signatures from low half (F000:0100 -> 0x4D32) and high half (F000:8100 -> 0x3137)
+    code.extend(bytes([0x2E, 0xA1]) + struct.pack("<H", 0x0100))  # mov ax, cs:[0x0100]
+    out16(code, 0x9000)
+    code.extend(bytes([0x2E, 0xA1]) + struct.pack("<H", 0x8100))  # mov ax, cs:[0x8100]
+    out16(code, 0x9002)
+
+    # Probe 512 KB System RAM across 0x40000..0x7FFFF
+    ram_tests = [
+        (0x4000, 0x0000, 0x1234, 0x9004),
+        (0x6000, 0x1234, 0xCAFE, 0x9006),
+        (0x7FF0, 0x000E, 0x512A, 0x9008),
+    ]
+    for seg, ofs, pat, port in ram_tests:
+        code.extend(bytes([0xB8]) + struct.pack("<H", seg) + bytes([0x8E, 0xC0]))        # mov es, seg
+        code.extend(bytes([0xBF]) + struct.pack("<H", ofs))                              # mov di, ofs
+        code.extend(bytes([0xB8]) + struct.pack("<H", pat))                              # mov ax, pat
+        code.extend(bytes([0x26, 0x89, 0x05]))                                           # mov es:[di], ax
+        code.extend(bytes([0x33, 0xC0, 0x26, 0x8B, 0x05]))                               # xor ax, ax; mov ax, es:[di]
+        out16(code, port)
+
+    # Probe 64 KB VRAM (matching Mindset II BIOS F000:613C: 0xB000:0=0x55AA, 0xB800:0=0x0000)
+    code.extend(bytes([0xB8, 0x00, 0xB0, 0x8E, 0xC0]))                                   # mov ax, 0xB000; mov es, ax
+    code.extend(bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0xAA, 0x55]))                       # mov word es:[0], 0x55AA
+    code.extend(bytes([0xB8, 0x00, 0xB8, 0x8E, 0xC0]))                                   # mov ax, 0xB800; mov es, ax
+    code.extend(bytes([0x26, 0xC7, 0x06, 0x00, 0x00, 0x00, 0x00]))                       # mov word es:[0], 0x0000
+    code.extend(bytes([0xB8, 0x00, 0xB0, 0x8E, 0xC0]))                                   # mov ax, 0xB000; mov es, ax
+    code.extend(bytes([0x26, 0xA1, 0x00, 0x00]))                                         # mov ax, es:[0]
+    out16(code, 0x900A)
+    code.extend(bytes([0xB8, 0x00, 0xB8, 0x8E, 0xC0]))                                   # mov ax, 0xB800; mov es, ax
+    code.extend(bytes([0x26, 0xA1, 0x00, 0x00]))                                         # mov ax, es:[0]
+    out16(code, 0x900C)
+
+    code.append(0xF4)  # hlt
+    assert len(code) <= 0x100
+    rom[0:len(code)] = code
+    struct.pack_into("<H", rom, 0x0100, 0x4D32)
+    struct.pack_into("<H", rom, 0x8100, 0x3137)
+    rom[0xFFF0:0xFFF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF0])  # ljmp F000:0000
+    return bytes(rom)
 
 
+@cocotb.test()
+async def test_mindset2_64k_bios_512k_ram_64k_vram(dut):
+    """Verify 64 KB Mindset II BIOS auto-detects 512 KB RAM + 64 KB VRAM and M1001 override works."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    rom = build_mindset2_probe_rom()
+    ranges = [range(0, 0x110), range(0x8100, 0x8110), range(0xFFF0, 0x10000)]
+
+    async def run_and_collect():
+        io_writes = {}
+        for _ in range(12000):
+            await RisingEdge(dut.clk_sys)
+            if int(dut.dbg_io_wr.value):
+                io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+            if int(dut.dbg_cpu_halted.value):
+                return io_writes
+        raise AssertionError(f"Mindset II probe ROM did not halt; io_writes={io_writes}")
+
+    # 1) Auto profile: 64 KB BIOS -> dbg_bios_64k=1, 512 KB RAM, 64 KB VRAM
+    await load_rom_and_boot(dut, rom, ranges, ram_cfg=0, vram_cfg=0)
+    assert int(dut.dbg_bios_64k.value) == 1
+    w1 = await run_and_collect()
+    exp1 = {
+        0x9000: 0x4D32,
+        0x9002: 0x3137,
+        0x9004: 0x1234,
+        0x9006: 0xCAFE,
+        0x9008: 0x512A,
+        0x900A: 0x55AA,
+        0x900C: 0x0000,
+    }
+    for port, exp in exp1.items():
+        got = w1.get(port)
+        assert got == exp, f"Auto mode port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+    # 2) Explicit M1001 override (256K RAM / 32K VRAM): >256K and 0xB0000 read open-bus 0xFFFF
+    dut.ram_cfg.value = 1
+    dut.vram_cfg.value = 1
+    dut.reset.value = 1
+    for _ in range(4):
+        await RisingEdge(dut.clk_sys)
+    dut.reset.value = 0
+    w2 = await run_and_collect()
+    exp2 = {
+        0x9000: 0x4D32,
+        0x9002: 0x3137,
+        0x9004: 0xFFFF,
+        0x9006: 0xFFFF,
+        0x9008: 0xFFFF,
+        0x900A: 0xFFFF,
+        0x900C: 0x0000,
+    }
+    for port, exp in exp2.items():
+        got = w2.get(port)
+        assert got == exp, f"M1001 override port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"

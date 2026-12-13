@@ -55,6 +55,9 @@ struct UiState {
     bool fullscreen_changed = false;
 
     // Hardware & Media status
+    bool bios_64k = false;
+    int ram_kb = 256;
+    int vram_kb = 32;
     bool stereo_en = false;
     bool rs232_en = false;
     bool sasi_en = false;
@@ -467,6 +470,12 @@ private:
         const bool open = ImGui::Begin("Hardware & Debug Logs", &show_hardware_win_);
         record_current_window_rect();
         if (open) {
+            ImGui::Text("Machine Profile:");
+            ImGui::BulletText("BIOS ROM   : %s", ui.bios_64k ? "64 KB (Mindset II, 0xF0000)" : "32 KB (M1001, 0xF8000)");
+            ImGui::BulletText("System RAM : %d KB", ui.ram_kb);
+            ImGui::BulletText("Video RAM  : %d KB", ui.vram_kb);
+
+            ImGui::Separator();
             ImGui::Text("Expansion Modules:");
             ImGui::BulletText("Slot 0 Stereo Sound : %s", ui.stereo_en ? "Enabled" : "Disabled");
             ImGui::BulletText("Slot 1 RS-232 UART  : %s", ui.rs232_en  ? "Enabled" : "Disabled");

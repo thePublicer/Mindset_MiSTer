@@ -8,12 +8,12 @@ The Verilator C++ simulator (`Vmindset_top`) and automated verification suite su
 
 | Platform | Verilator Lint (`-Wall`) | Headless & SDL2 Simulator (`Vmindset_top`) | End-to-End Frame, Audio, NVRAM, SASI, RS-232 & SDL2 Tests (`pytest`) | Subsystem Unit Tests (`cocotb` VPI) |
 | --- | :---: | :---: | :---: | :---: |
-| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (9 tests) | Yes (34 tests) |
-| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (9 tests) | Yes (34 tests) |
-| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (9 tests) | Use WSL2\* |
-| **Windows** (WSL2) | Yes | Yes | Yes (9 tests) | Yes (34 tests) |
+| **Linux** (Ubuntu / Debian) | Yes | Yes | Yes (11 tests) | Yes (39 tests) |
+| **macOS** (Apple Silicon & Intel) | Yes | Yes | Yes (11 tests) | Yes (39 tests) |
+| **Windows** (Native MSYS2 UCRT64) | Yes | Yes (`.exe`) | Yes (11 tests) | Use WSL2\* |
+| **Windows** (WSL2) | Yes | Yes | Yes (11 tests) | Yes (39 tests) |
 
-*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 9 end-to-end 80186/VDP/GCP/Sound/NVRAM/Floppy/SASI/RS-232/Cart/SDL2 `pytest` tests.*
+*\*Upstream `cocotb` only compiles its Verilator VPI bridge (`libcocotbvpi_verilator`) on POSIX platforms; native Windows MSYS2 runs full Verilator linting, builds `Vmindset_top.exe`, and executes all 11 end-to-end 80186/VDP/GCP/Sound/NVRAM/Floppy/SASI/RS-232/Cart/Mindset II/SDL2 `pytest` tests.*
 
 ## Installation & Building
 
@@ -24,7 +24,7 @@ sudo apt-get install -y verilator libpng-dev libsdl2-dev pkg-config python3-venv
 python3 -m venv .venv && source .venv/bin/activate
 pip install "cocotb<2" pytest pillow   # use `cocotb` (2.x) if Verilator >= 5.036
 
-# Run full verification suite (lint + all 43 tests)
+# Run full verification suite (lint + all 50 tests)
 make -C sim test
 ```
 
@@ -85,8 +85,10 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 ## CLI Options Reference
 
 ### ROMs, NVRAM & Boot
-- `--bios <file>` / `--rom-lo <lo> --rom-hi <hi>`: Load 32 KB flat or 38 KB concatenated `boot.rom` (or MAME split even/odd BIOS EPROMs)
-- `--sys-rom <file>`, `--snd-rom <file>`, `--kbd-rom <file>`: Load separate 2 KB MCU ROMs when using a 32 KB BIOS
+- `--bios <file>` / `--rom-lo <lo> --rom-hi <hi>`: Load a 32/64 KB flat BIOS, 38 KB (M1001) or 70 KB (Mindset II) concatenated `boot.rom`, or interleaved 16/32 KB even/odd BIOS EPROMs (`Vmindset_top` auto-detects 32 KB vs. 64 KB BIOSes)
+- `--sys-rom <file>`, `--snd-rom <file>`, `--kbd-rom <file>`: Load separate 2 KB MCU ROMs when using a flat 32/64 KB BIOS
+- `--mindset2` / `--m1001`: Force the Mindset II (`512 KB` RAM / `64 KB` VRAM) or M1001 (`256 KB` RAM / `32 KB` VRAM) hardware profile regardless of BIOS size
+- `--ram-kb <256|512>` / `--vram-kb <32|64>`: Individually override System RAM (`256` or `512` KB) or Video RAM (`32` or `64` KB)
 - `--nvram <file>`: Load and persist the System `i8042` MCU's 32-byte battery-backed NVRAM (`RAM[0x20–0x3F]`) across sessions
 - `--setup` (or `--sys-config`): Automatically open Mindset System Configuration right after POST while preserving NVRAM & live RTC
 - `--power-fail`: Disable battery-backed NVRAM to show the authentic Mindset `Power Fail` System Configuration screen on cold boot
@@ -135,7 +137,7 @@ make -C sim lint
 # Build Verilator C++ simulator
 make -C sim sim
 
-# Run full verification suite (lint + 34 cocotb unit/system tests + 9 pytest tests)
+# Run full verification suite (lint + 39 cocotb unit/system tests + 11 pytest tests)
 make -C sim test
 ```
 

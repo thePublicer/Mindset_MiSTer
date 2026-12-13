@@ -29,8 +29,9 @@ module mindset_vdp (
     output logic [15:0] io_rdata,
     output logic        io_ack,
 
-    // Dedicated Port B read access to 32 KB VRAM (16K x 16-bit)
+    // Dedicated Port B read access to 32 KB VRAM bank (16K x 16-bit) + Mindset II 64 KB bank select
     output logic [13:0] vram_addr,
+    output logic        vram_bank_hi,
     input  logic [15:0] vram_rdata,
 
     // Interrupt outputs to 80186 PCB
@@ -69,11 +70,13 @@ module mindset_vdp (
     logic [7:0]  intpos_y;      // from data[7:0]
     logic [14:0] intaddr;       // Byte address in 32 KB VRAM for rreg==1 readback
     logic [3:0]  borderidx;
+    logic [15:0] genlock_ctrl;  // wreg/rreg==5 control ([11]=0x0800 -> 0xB8000 display bank)
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [15:0] genlock_ctrl;
     logic [15:0] pal_genlock;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [8:0]  palette [0:15]; // {B[2:0], G[2:0], R[2:0]}
+
+    assign vram_bank_hi = genlock_ctrl[11];
 
     // Decoded dispctrl fields
     logic       bank_sel;
@@ -246,7 +249,10 @@ module mindset_vdp (
                                 pal_genlock[borderidx] <= sw_d[9];
                                 borderidx              <= borderidx + 4'd1;
                             end
-                            3'd5: genlock_ctrl <= io_wdata;
+                            3'd5: begin
+                                if (io_bytesel[0]) genlock_ctrl[7:0]  <= io_wdata[7:0];
+                                if (io_bytesel[1]) genlock_ctrl[15:8] <= io_wdata[15:8];
+                            end
                             default: ;
                         endcase
                     end
@@ -259,8 +265,8 @@ module mindset_vdp (
                         // Issue 1-cycle VRAM fetch on Port B
                         vram_rd_pending <= 1'b1;
                     end else if (rreg == 3'd5) begin
-                        // Field / palette-upload ready indicator
-                        io_rdata <= 16'h0080;
+                        // Field / palette-upload ready indicator + Mindset II bank/sync control bits
+                        io_rdata <= {genlock_ctrl[15:8], genlock_ctrl[7:0] | 8'h80};
                         io_ack   <= 1'b1;
                     end else begin
                         io_rdata <= 16'h0000;

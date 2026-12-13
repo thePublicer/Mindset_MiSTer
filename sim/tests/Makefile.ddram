@@ -1,0 +1,10 @@
+include tests/common.mk
+
+VERILOG_SOURCES := $(RTL_DIR)/mindset_ddram.sv
+TOPLEVEL := mindset_ddram
+MODULE := test_ddram
+EXTRA_ARGS := -Wall
+SIM_BUILD := tests/sim_build_ddram
+COCOTB_RESULTS_FILE := tests/results_ddram.xml
+
+include $(COCOTB_MAKEFILES)/Makefile.sim

@@ -4,7 +4,9 @@
 
 ## ROM Setup (`boot.rom`)
 
-Place a concatenated **38 KB** `boot.rom` in `/media/fat/games/Mindset/boot.rom` built from the MAME `mindset` ROM set:
+[`mindset_top.sv`](../rtl/mindset_top.sv) automatically detects the BIOS size when `/media/fat/games/Mindset/boot.rom` (`ioctl_index = 0`) is loaded: **38 KB** selects the 32 KB M1001 BIOS (`0xF8000–0xFFFFF`), while **70 KB** selects the 64 KB Mindset II (`M1500`) BIOS (`0xF0000–0xFFFFF`).
+
+### M1001 (1984) — 38 KB `boot.rom` (BIOS v1.7)
 
 | Offset | Size | ROM | MAME Filename | CRC32 |
 | --- | --- | --- | --- | --- |
@@ -13,7 +15,7 @@ Place a concatenated **38 KB** `boot.rom` in `/media/fat/games/Mindset/boot.rom`
 | `0x8800–0x8FFF` | 2 KB | Sound `i8042` MCU | `253006-001.u16` | `7bea5edd` |
 | `0x9000–0x97FF` | 2 KB | Keyboard `i8749` MCU | `kbd_v3.0.bin` | `1c6aa433` |
 
-Quick Python snippet to create `boot.rom`:
+Quick Python snippet to create 38 KB M1001 `boot.rom`:
 ```bash
 python3 -c '
 lo = open("1.7_lo.u60", "rb").read()
@@ -25,12 +27,34 @@ open("boot.rom", "wb").write(out)
 '
 ```
 
+### Mindset II (1986, M1500) — 70 KB `boot.rom` (BIOS v2.10)
+
+| Offset | Size | ROM | Filename | Notes |
+| --- | --- | --- | --- | --- |
+| `0x00000–0x0FFFF` | 64 KB | Main BIOS (interleaved) | `mindset2bios210lo.bin` (even) + `mindset2bios210hi.bin` (odd) | `V2.10` (`0xF0000–0xFFFFF`), includes built-in SASI Fixed Disk BIOS |
+| `0x10000–0x107FF` | 2 KB | System `i8042` MCU | `253002-001.u17` | Shared with M1001 |
+| `0x10800–0x10FFF` | 2 KB | Sound `i8042` MCU | `253006-001.u16` | Shared with M1001 |
+| `0x11000–0x117FF` | 2 KB | Keyboard `i8749` MCU | `kbd_v3.0.bin` | Shared with M1001 |
+
+Quick Python snippet to create 70 KB Mindset II `boot.rom`:
+```bash
+python3 -c '
+lo = open("mindset2bios210lo.bin", "rb").read()
+hi = open("mindset2bios210hi.bin", "rb").read()
+bios = bytes(b for pair in zip(lo, hi) for b in pair)
+out = bios + open("253002-001.u17", "rb").read() + open("253006-001.u16", "rb").read() + open("kbd_v3.0.bin", "rb").read()
+assert len(out) == 0x11800
+open("boot.rom", "wb").write(out)
+'
+```
+
 ## MiSTer OSD Options
 
 - **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
 - **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
 - **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images, e.g. Mindset Hard Disk BIOS v1.02)
 - **Hardware** *(optional expansion modules default to Disabled; System NVRAM defaults to Battery / Auto-Boot)*:
+  - Machine Profile (`Auto (by BIOS)` / `M1001 (256K/32K)` / `Mindset II (512K/64K)` / `512K RAM / 32K VRAM`) — auto-selects 512 KB RAM / 64 KB VRAM for 64 KB BIOSes or 256 KB / 32 KB for 32 KB BIOSes unless overridden
   - Stereo Sound Module (`Disabled` / `Enabled`)
   - RS-232 Serial Module (`Disabled` / `Enabled`)
   - SASI Hard Disk (`Disabled` / `Enabled`)
@@ -107,6 +131,9 @@ Two Mindset Hard Disk Cart 1 ROM sets exist (interleaved from `LO` even / `HI` o
   - Mindset's 1984 Hard Disk + BIOS Patch Cartridge (`(c) MINDSET Corp. 1984   Version x1.27`), originally intended for pre-v1.7 system BIOSes.
   - Installs its own `INT 10h`/`EEh`/`EFh`/IRQ patches, pauses with `"Press any key to continue..."`, and defines 306-cylinder geometries (`306×4×17` Type 0/1 = 10 MB, `306×8×17` Type 2 = 20 MB 8-head, `306×12×17` Type 3 = 30 MB 12-head).
   - Both `v1.02` and `X217` boot standalone from `C:` on `Mindset_MiSTer`, but disk images partitioned under `v1.02` Type 2 (`612×4×17`) are not CHS-interchangeable with `X217` Type 2 (`306×8×17`).
+- **Mindset II Built-in Fixed Disk BIOS (`V2.10`)**:
+  - Mindset II BIOS v2.10 integrates SASI Fixed Disk initialization (`INT 13h`/`INT 19h`) directly into the 64 KB system ROM, so **`C:` cold-boots standalone with SASI enabled and no Cart 1 inserted**.
+  - Its built-in `INT 41h` geometry table uses the 306-cylinder layout (`306×4×17` 10 MB Type 0/1, `306×8×17` 20 MB Type 2, `306×12×17` 30 MB Type 3 — matching `X217`); inserting Cart 1 **`v1.02`** overrides `INT 13h` to use `612×4×17` / `841×8×17`.
 
 ### `1410SAME.EXE` (`"Disk INT-13 Trap For Xebec Firmware Prom Installed"`) & Standalone `C:` Boot
 

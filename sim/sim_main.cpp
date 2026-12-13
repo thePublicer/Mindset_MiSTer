@@ -1,8 +1,11 @@
 //============================================================================
 //  1984 Mindset Personal Computer - Verilator C++ Simulation Harness
 //  Supports:
-//    --bios <file>             Load flat 32 KB BIOS ROM (0xF8000-0xFFFFF)
-//    --rom-lo <lo> --rom-hi <hi> Load MAME interleaved 16 KB lo/hi BIOS ROMs
+//    --bios <file>             Load 32/64 KB flat BIOS or 38/70 KB boot.rom
+//    --rom-lo <lo> --rom-hi <hi> Load interleaved 16/32 KB lo/hi BIOS ROMs
+//    --mindset2 | --m1001      Force Mindset II (512K RAM/64K VRAM) or M1001 (256K/32K)
+//    --ram-kb <256|512>        Override System RAM size (default: auto by BIOS)
+//    --vram-kb <32|64>         Override Video RAM size (default: auto by BIOS)
 //    --cycles <N>              Run up to N clock cycles (default: 100000)
 //    --frames <N>              Stop after N completed video frames
 //    --stop-on-hlt             Stop as soon as CPU executes HLT
@@ -452,6 +455,8 @@ int main(int argc, char **argv) {
     std::string nvram_path;
     bool sys_nvram_en = true;
     bool boot_to_setup = false;
+    uint8_t ram_cfg = 0;  // 0=Auto by BIOS, 1=256 KB, 2=512 KB
+    uint8_t vram_cfg = 0; // 0=Auto by BIOS, 1=32 KB, 2=64 KB
     std::string screenshot_path;
     std::string wav_path;
     std::string trace_path;
@@ -527,6 +532,34 @@ int main(int argc, char **argv) {
             boot_to_setup = true;
         } else if (arg == "--power-fail") {
             sys_nvram_en = false;
+        } else if (arg == "--mindset2") {
+            ram_cfg = 2;
+            vram_cfg = 2;
+        } else if (arg == "--m1001") {
+            ram_cfg = 1;
+            vram_cfg = 1;
+        } else if (arg == "--ram-kb") {
+            if (!take_val(val)) return 1;
+            int kb = std::atoi(val.c_str());
+            if (kb == 256) {
+                ram_cfg = 1;
+            } else if (kb == 512) {
+                ram_cfg = 2;
+            } else {
+                std::cerr << "Error: invalid --ram-kb value '" << val << "' (must be 256 or 512)\n";
+                return 1;
+            }
+        } else if (arg == "--vram-kb") {
+            if (!take_val(val)) return 1;
+            int kb = std::atoi(val.c_str());
+            if (kb == 32) {
+                vram_cfg = 1;
+            } else if (kb == 64) {
+                vram_cfg = 2;
+            } else {
+                std::cerr << "Error: invalid --vram-kb value '" << val << "' (must be 32 or 64)\n";
+                return 1;
+            }
         } else if (arg == "--floppy-a") {
             if (!take_val(floppy_path[0])) return 1;
         } else if (arg == "--floppy-a-ro") {
@@ -644,8 +677,9 @@ int main(int argc, char **argv) {
         } else if (arg == "--log-sasi") {
             log_sasi = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: Vmindset_top [--bios <32k-or-38k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
+            std::cout << "Usage: Vmindset_top [--bios <32k|38k|64k|70k.bin> | --rom-lo <lo> --rom-hi <hi>]\n"
                       << "                    [--sys-rom <2k.bin>] [--snd-rom <2k.bin>] [--kbd-rom <2k.bin>]\n"
+                      << "                    [--mindset2 | --m1001] [--ram-kb <256|512>] [--vram-kb <32|64>]\n"
                       << "                    [--nvram <sys.nvram>] [--setup | --sys-config] [--power-fail]\n"
                       << "                    [--floppy-a <img.dsk> [--floppy-a-ro]] [--floppy-b <img.dsk> [--floppy-b-ro]]\n"
                       << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
@@ -726,6 +760,33 @@ int main(int argc, char **argv) {
     if (!sys_rom_path.empty() && !read_file(sys_rom_path, sys_rom_data)) return 1;
     if (!snd_rom_path.empty() && !read_file(snd_rom_path, snd_rom_data)) return 1;
     if (!kbd_rom_path.empty() && !read_file(kbd_rom_path, kbd_rom_data)) return 1;
+
+    const bool bios_is_64k = (bios_data.size() > 0x9800ULL);
+    const int eff_ram_kb = (ram_cfg == 0) ? (bios_is_64k ? 512 : 256) : ((ram_cfg == 2) ? 512 : 256);
+    const int eff_vram_kb = (vram_cfg == 0) ? (bios_is_64k ? 64 : 32) : ((vram_cfg == 2) ? 64 : 32);
+    if (!bios_data.empty()) {
+        const size_t rst_ofs = (bios_data.size() >= 0x10000ULL) ? 0xFFF0ULL
+                             : ((bios_data.size() >= 0x8000ULL) ? 0x7FF0ULL : 0ULL);
+        if (!rom_lo_path.empty() && !rom_hi_path.empty() && rst_ofs > 0 && bios_data.size() >= rst_ofs + 2) {
+            const uint8_t b0 = bios_data[rst_ofs];
+            const uint8_t b1 = bios_data[rst_ofs + 1];
+            if (b0 != 0xEA && b0 != 0xBA && (b1 == 0xEA || b1 == 0xBA)) {
+                std::fprintf(stderr,
+                             "Warning: BIOS reset vector at 0x%zX starts with 0x%02X 0x%02X -- "
+                             "--rom-lo and --rom-hi appear swapped!\n",
+                             rst_ofs, b0, b1);
+            }
+        }
+        if (bios_is_64k && bios_data.size() < 0x11800ULL && sys_rom_data.empty()) {
+            std::fprintf(stderr,
+                         "Warning: flat 64 KB BIOS loaded without --sys-rom/--snd-rom/--kbd-rom "
+                         "(or 70 KB boot.rom); auxiliary MCUs will have blank ROMs.\n");
+        }
+        std::printf("BIOS: %s | %d KB RAM, %d KB VRAM\n",
+                    bios_is_64k ? "64 KB (Mindset II, 0xF0000-0xFFFFF)"
+                                : "32 KB (M1001, 0xF8000-0xFFFFF)",
+                    eff_ram_kb, eff_vram_kb);
+    }
     for (int c = 0; c < 2; ++c) {
         const size_t slot_max = (c == 0) ? 65536ULL : 32768ULL;
         if (!cart_path[c].empty()) {
@@ -918,10 +979,14 @@ int main(int argc, char **argv) {
     top.sasi_en = sasi_en ? 1 : 0;
     top.cart_nvram_en = (cart_nvram_en[0] ? 1 : 0) | (cart_nvram_en[1] ? 2 : 0);
     top.sys_nvram_en = sys_nvram_en ? 1 : 0;
+    top.ram_cfg = ram_cfg;
+    top.vram_cfg = vram_cfg;
     top.sys_nvram_raddr = 0;
     top.cart_nv_rd_en = 0;
     top.cart_nv_rd_sel = 0;
     top.cart_nv_rd_addr = 0;
+    top.ext_ram_rdata = 0;
+    top.ext_ram_ack = 0;
     if (sys_nvram_en) {
         uint32_t rw0 = 0, rw1 = 0, rw2 = 0;
         fill_host_rtc(rw0, rw1, rw2, false);
@@ -1087,6 +1152,9 @@ int main(int argc, char **argv) {
 #ifdef USE_IMGUI
     mindset_imgui::UiState ui;
     ui.overlay_visible = enable_imgui;
+    ui.bios_64k        = (top.dbg_bios_64k != 0);
+    ui.ram_kb          = eff_ram_kb;
+    ui.vram_kb         = eff_vram_kb;
     ui.composite_mode  = composite_mode;
     ui.ntsc_hue        = ntsc_hue;
     ui.stereo_en       = stereo_en;
@@ -1112,6 +1180,9 @@ int main(int argc, char **argv) {
 
     auto present_gui = [&](const std::vector<uint8_t> &raw, bool completed) {
 #ifdef USE_IMGUI
+        ui.bios_64k        = (top.dbg_bios_64k != 0);
+        ui.ram_kb          = (ram_cfg == 0) ? (ui.bios_64k ? 512 : 256) : ((ram_cfg == 2) ? 512 : 256);
+        ui.vram_kb         = (vram_cfg == 0) ? (ui.bios_64k ? 64 : 32) : ((vram_cfg == 2) ? 64 : 32);
         ui.paused          = sim_paused;
         ui.cycles          = cycles;
         ui.frames          = frames_done;
@@ -1293,6 +1364,7 @@ int main(int argc, char **argv) {
 
     for (; unlimited || cycles < max_cycles; ++cycles) {
         if ((cycles & 0xFFFULL) == 0) {
+            // Trigger after POST completes (M1001 256 KB ~380 frames, Mindset II 512 KB ~299 frames)
             if (boot_to_setup && sys_nvram_en && !setup_triggered && frames_done >= 410) {
                 setup_triggered = true;
                 start_alt_macro(0x078); // Alt + Sys Config (F11)

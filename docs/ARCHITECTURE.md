@@ -2,14 +2,15 @@
 
 [← Back to README](../Readme.md)
 
-The Mindset MiSTer core implements the **1984 Mindset M1001 Personal Computer** in a single `28.636363 MHz` clock domain with exact subsystem clock enables, fitting entirely in on-chip DE10-Nano M10K BRAM (~85% utilization, zero SDRAM required).
+The Mindset MiSTer core implements both the **1984 Mindset M1001** and **1986 Mindset II (M1500)** Personal Computers in a single `28.636363 MHz` clock domain with exact subsystem clock enables. Moving System RAM (`256/512 KB`) into DE10-Nano HPS DDR3 via [`mindset_ddram.sv`](../rtl/mindset_ddram.sv) frees 256 M10K BRAM blocks (~48% on-chip M10K utilization with zero SDRAM required) while supporting the full Mindset II 512 KB RAM + 64 KB VRAM configuration.
 
 ## Subsystems
 
 - **Main CPU**: [`s80x86`](../rtl/s80x86/README.md) Intel 80186-ISA SystemVerilog CPU core (full 80186 ISA including exceptions, traps, hardware errata, signed `IMUL` CF/OF behavior, undocumented `SETALC`, and authentic `6.000 MHz` execution pacing matching real 80186 branch/`LOOP` timing)
+- **System RAM (HPS DDR3)** (`rtl/mindset_ddram.sv`, `USE_EXT_RAM=1` on MiSTer): 64-bit Avalon-MM adapter mapping 256/512 KB Mindset System RAM (`0x00000–0x7FFFF`) to DE10-Nano DDR3 `0x3000_0000–0x3007_FFFF` with a 1-line write-through cache, byte-lane write enables, and clean soft/ioctl reset draining (simulation uses a fast on-chip BRAM array when `USE_EXT_RAM=0`)
 - **Integrated 80186 Peripheral Control Block** (`rtl/i80186_pcb.sv`): Relocatable PCB (`RELREG`), Programmable Interrupt Controller (Timers, DMA0/1, `INT0`–`INT3`), 3× 16-bit Timers (`1.5 MHz`), 2-channel bus-master DMA (`Mem`/`IO`, 8/16-bit aligned & unaligned, synchronized & unsynchronized bursts), Chip-Selects
 - **Custom Graphics Hardware**:
-  - **Video Display Processor (VDP)** (`rtl/mindset_vdp.sv`, `0x8320–0x8323`): 16×9-bit RGB palette, all native 200/400-line & IBM-layout (`0x2000`-interleaved) bitmap modes, bank switching, progressive `752×480 @ 59.94 Hz` (640×400 active window), VBlank (`INT1`) & scanline (`INT2`) interrupts
+  - **Video Display Processor (VDP)** (`rtl/mindset_vdp.sv`, `0x8320–0x8323`): 16×9-bit RGB palette, all native 200/400-line & IBM-layout (`0x2000`-interleaved) bitmap modes, double-buffered bank switching plus `wreg=5`/`rreg=5` bit 11 (`0x0800`) 64 KB VRAM display-bank select (`0xB0000` vs. `0xB8000`), progressive `752×480 @ 59.94 Hz` (640×400 active window), VBlank (`INT1`) & scanline (`INT2`) interrupts
   - **Graphics Co-Processor / Blitter (GCP)** (`rtl/mindset_gcp.sv`, `0x8300–0x8301`): Bus-master mailbox/descriptor blitter supporting Pattern Fill, Fast Word Copy, and General Bit-Shifted ROP Blit (8 ROPs, read/write masks, 1/2/4/8 bpp transparency, and full unaligned preload shifting)
 - **Auxiliary Microcontrollers** (`rtl/mcs48_upi41.sv`, exact 15-clock machine cycles):
   - **System MCU** (`i8042`, `0x8280–0x8283`, `7.159 MHz`): Front-panel LEDs, Module ID mode (`P2[6]`), `INT3` (`P2[7]`), Keyboard serial RX (`T0`), FDC IRQ sense (`T1`), plus **32-byte battery-backed NVRAM (`RAM[0x20–0x3F]`) & live BCD-to-binary RTC sync**
@@ -23,17 +24,17 @@ The Mindset MiSTer core implements the **1984 Mindset M1001 Personal Computer** 
   - **Dual Front Cartridge Slots**: Left Cart 1 (`0x80000–0x8FFFF` 64 KB ROM/NVRAM + `0x90000` 4 KB hybrid NVRAM) and Right Cart 2 (`0xC0000–0xCFFFF` 32 KB ROM/NVRAM + `0xD0000` 4 KB hybrid NVRAM)
 - **Clocks** (`rtl/mindset_clocks.sv`): Single `28.636363 MHz` (`315/11 MHz` exact integer-N PLL) master clock with exact clock enables (`14.318 MHz`, `12.000 MHz`, `8.000 MHz`, `7.159 MHz`, `6.000 MHz`)
 
-## On-Chip Memory Map
+## Memory Map
 
 | Address Range | Size | Region |
 | --- | ---: | --- |
-| `0x00000–0x3FFFF` | 256 KB | System RAM |
+| `0x00000–0x7FFFF` | 256 / 512 KB | System RAM (DE10-Nano DDR3 `0x3000_0000` on MiSTer; 256 KB M1001 / 512 KB Mindset II) |
 | `0x80000–0x8FFFF` | 64 KB | Cart 1 (Left) ROM / Pure NVRAM |
 | `0x90000–0x9FFFF` | 4 KB (mirrored) | Cart 1 (Left) Hybrid NVRAM |
-| `0xB8000–0xBFFFF` | 32 KB | Dual-Port Video RAM (CPU/DMA/GCP + VDP scanout) |
+| `0xB0000–0xBFFFF` | 32 / 64 KB | Dual-Port Video RAM (`0xB8000–0xBFFFF` M1001; `0xB0000–0xBFFFF` Mindset II, VDP `wreg=5` `[11]` selects bank) |
 | `0xC0000–0xCFFFF` | 32 KB (mirrored) | Cart 2 (Right) ROM / Pure NVRAM |
 | `0xD0000–0xDFFFF` | 4 KB (mirrored) | Cart 2 (Right) Hybrid NVRAM |
-| `0xF8000–0xFFFFF` | 32 KB | Main BIOS ROM (`boot.rom` offset `0x0000–0x7FFF`) |
+| `0xF0000–0xFFFFF` | 32 / 64 KB | Main BIOS ROM (auto-sized: 32 KB `0xF8000–0xFFFFF` M1001 / 64 KB `0xF0000–0xFFFFF` Mindset II) |
 
 ## Rear Expansion Slots
 

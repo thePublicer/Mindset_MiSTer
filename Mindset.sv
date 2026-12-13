@@ -29,7 +29,6 @@ assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
-assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
 assign VGA_F1         = 0;
 assign VGA_SCALER     = 0;
@@ -57,6 +56,7 @@ localparam CONF_STR = {
 	"F5,ROMBIN,Load Cart 2 (Right):;",
 	"-;",
 	"P1,Hardware;",
+	"P1O[17:16],Machine Profile,Auto (by BIOS),M1001 (256K/32K),Mindset II (512K/64K),512K RAM / 32K VRAM;",
 	"P1O[2],Stereo Sound Module,Disabled,Enabled;",
 	"P1O[7],RS-232 Serial Module,Disabled,Enabled;",
 	"P1O[14],SASI Hard Disk,Disabled,Enabled;",
@@ -158,6 +158,57 @@ pll pll
 
 wire reset = RESET | status[0] | buttons[1] | ~pll_locked;
 
+///////////////////////   DDR3 SYSTEM RAM   ////////////////////
+
+reg [1:0] ram_cfg;
+reg [1:0] vram_cfg;
+always @(*) begin
+	case (status[17:16])
+		2'd1:    begin ram_cfg = 2'd1; vram_cfg = 2'd1; end // M1001 (256K/32K)
+		2'd2:    begin ram_cfg = 2'd2; vram_cfg = 2'd2; end // Mindset II (512K/64K)
+		2'd3:    begin ram_cfg = 2'd2; vram_cfg = 2'd1; end // 512K RAM / 32K VRAM
+		default: begin ram_cfg = 2'd0; vram_cfg = 2'd0; end // Auto (by BIOS)
+	endcase
+end
+
+wire        ext_ram_req;
+wire [18:1] ext_ram_addr;
+wire        ext_ram_wr;
+wire  [1:0] ext_ram_be;
+wire [15:0] ext_ram_wdata;
+wire [15:0] ext_ram_rdata;
+wire        ext_ram_ack;
+
+wire ddram_hard_reset = RESET | ~pll_locked;
+wire ddram_soft_reset = reset | (ioctl_download && (ioctl_index[5:0] <= 6'd8));
+
+assign DDRAM_CLK = clk_sys;
+
+mindset_ddram ddram
+(
+	.clk              (clk_sys),
+	.reset            (ddram_hard_reset),
+	.cpu_reset        (ddram_soft_reset),
+
+	.req              (ext_ram_req),
+	.addr             (ext_ram_addr),
+	.wr               (ext_ram_wr),
+	.be               (ext_ram_be),
+	.wdata            (ext_ram_wdata),
+	.rdata            (ext_ram_rdata),
+	.ack              (ext_ram_ack),
+
+	.DDRAM_BUSY       (DDRAM_BUSY),
+	.DDRAM_BURSTCNT   (DDRAM_BURSTCNT),
+	.DDRAM_ADDR       (DDRAM_ADDR),
+	.DDRAM_DOUT       (DDRAM_DOUT),
+	.DDRAM_DOUT_READY (DDRAM_DOUT_READY),
+	.DDRAM_RD         (DDRAM_RD),
+	.DDRAM_DIN        (DDRAM_DIN),
+	.DDRAM_BE         (DDRAM_BE),
+	.DDRAM_WE         (DDRAM_WE)
+);
+
 ///////////////////////   MINDSET CORE   /////////////////////////
 
 wire        ce_pix;
@@ -166,7 +217,7 @@ wire  [7:0] vga_r_core, vga_g_core, vga_b_core;
 wire [15:0] audio_l, audio_r;
 wire        led_red, led_yellow, led_green, led_fdd0, led_fdd1, led_hd;
 
-mindset_top mindset
+mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 (
 	.clk_sys        (clk_sys),
 	.reset          (reset),
@@ -185,6 +236,8 @@ mindset_top mindset
 	.sasi_en        (status[14]),
 	.cart_nvram_en  ({status[13], status[12]}),
 	.sys_nvram_en   (~status[15]),
+	.ram_cfg        (ram_cfg),
+	.vram_cfg       (vram_cfg),
 	.rtc            (rtc),
 	.sys_nvram_raddr(5'd0),
 	.sys_nvram_rdata(),
@@ -192,6 +245,14 @@ mindset_top mindset
 	.cart_nv_rd_sel (2'd0),
 	.cart_nv_rd_addr(16'd0),
 	.cart_nv_rd_data(),
+
+	.ext_ram_req    (ext_ram_req),
+	.ext_ram_addr   (ext_ram_addr),
+	.ext_ram_wr     (ext_ram_wr),
+	.ext_ram_be     (ext_ram_be),
+	.ext_ram_wdata  (ext_ram_wdata),
+	.ext_ram_rdata  (ext_ram_rdata),
+	.ext_ram_ack    (ext_ram_ack),
 
 	.uart_rxd       (UART_RXD),
 	.uart_txd       (UART_TXD),
@@ -247,7 +308,8 @@ mindset_top mindset
 	.dbg_mem_wr       (),
 	.dbg_last_io_addr (),
 	.dbg_last_io_data (),
-	.dbg_cpu_halted   ()
+	.dbg_cpu_halted   (),
+	.dbg_bios_64k     ()
 );
 
 ///////////////////////   VIDEO PIPELINE   ///////////////////////
