@@ -1,8 +1,37 @@
 """Cocotb unit tests for Mindset Sound Subsystem (rtl/mindset_sound.sv)."""
 
+import os
+from pathlib import Path
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge
+
+
+def _find_sound_rom() -> bytes | None:
+    """Locate the real 2 KB Sound i8042 firmware (253006-001.u16), which is not
+    committed. Order: $MINDSET_SND_ROM, then 253006-001.u16 and the sound slice
+    of boot.rom (see docs/ROM_AND_STORAGE.md) in the repo root or secret/."""
+    root = Path(__file__).resolve().parents[2]
+    env = os.environ.get("MINDSET_SND_ROM")
+    if env and Path(env).is_file():
+        return Path(env).read_bytes()[:0x800]
+    for d in (root, root / "secret"):
+        rom = d / "253006-001.u16"
+        if rom.is_file():
+            return rom.read_bytes()[:0x800]
+    for d in (root, root / "secret"):
+        boot = d / "boot.rom"
+        if boot.is_file():
+            data = boot.read_bytes()
+            # M1001 (38 KB): sound MCU at 0x8800; Mindset II (70 KB): at 0x10800
+            off = {0x9800: 0x8800, 0x11800: 0x10800}.get(len(data))
+            if off is not None:
+                return data[off:off + 0x800]
+    return None
+
+
+SOUND_ROM = _find_sound_rom()
 
 
 def to_s16(v: int) -> int:
@@ -259,3 +288,91 @@ async def test_sound_passband_high_freq_and_dc_blocker(dut):
     await ClockCycles(dut.clk, 240000)
     settled_dc = to_s16(int(dut.audio_l.value))
     assert abs(settled_dc) < 6000, f"DC blocker failed to attenuate static offset: {settled_dc}"
+
+
+@cocotb.test(skip=SOUND_ROM is None)
+async def test_sound_real_firmware_bios_pc_speaker_pitch(dut):
+    """Run the real 253006-001.u16 Sound MCU firmware and program it exactly as the
+    BIOS PC-speaker emulation does (BIOS 0x6834/0x458D): voice 0 phase increment
+    = 0x7701DC / PIT divisor, amplitude RAM[0x1C] = 0xFF, RAM[0x50] = 1 (Mode 1, 4 sine voices).
+
+    The BIOS constant assumes a ~10.03 kHz firmware sample loop, which the Mode 1
+    loop only reaches with the i8042 on a 12 MHz crystal (15 clocks/machine cycle).
+    A 1000 Hz PC beep must come out at ~985 Hz (firmware loop timing makes it
+    ~1.5% flat on real hardware too); a 6 MHz clock would give ~492 Hz."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+
+    rom = SOUND_ROM
+    await reset_and_load(dut, {})
+    dut.reset.value = 1
+    dut.ce_12m.value = 0
+    dut.stereo_en.value = 0
+    dut.module_id_mode.value = 0
+    for addr, byte in enumerate(rom):
+        dut.rom_wr.value = 1
+        dut.rom_addr.value = addr
+        dut.rom_wdata.value = byte
+        await RisingEdge(dut.clk)
+    dut.rom_wr.value = 0
+    await RisingEdge(dut.clk)
+    dut.reset.value = 0
+    dut.ce_12m.value = 1  # 1 clk = 1 tick of the 12 MHz crystal
+
+    # Firmware RAM-clear init runs with interrupts disabled
+    await ClockCycles(dut.clk, 20000)
+
+    async def host_write(a0: int, val: int):
+        # BIOS 0x1597: wait for IBF (status bit 1) to clear before each write
+        for _ in range(100000):
+            dut.onboard_a0.value = 1
+            await RisingEdge(dut.clk)
+            if not int(dut.onboard_rdata.value) & 0x02:
+                break
+        else:
+            raise AssertionError("Timeout waiting for sound MCU IBF to clear")
+        dut.onboard_a0.value = a0
+        dut.onboard_wdata.value = val
+        dut.onboard_wr.value = 1
+        await RisingEdge(dut.clk)
+        dut.onboard_wr.value = 0
+
+    async def mcu_poke(addr: int, val: int):
+        # Command port (0x82A2) sets the MCU RAM pointer, data port (0x82A0) stores
+        await host_write(1, addr)
+        await host_write(0, val)
+
+    divisor = 1193                      # PIT ch2 divisor -> 1193182 / 1193 = 1000.2 Hz
+    inc = 0x7701DC // divisor           # BIOS 0x6843 conversion
+    await mcu_poke(0x00, inc & 0xFF)
+    await mcu_poke(0x01, inc >> 8)
+    await mcu_poke(0x1C, 0xFF)          # voice 0 amplitude
+    await mcu_poke(0x50, 0x01)          # Mode 1 (bit 0): 4-voice sine synthesis
+
+    # Let the reconstruction LPF and DC blocker settle (~20 ms)
+    await ClockCycles(dut.clk, 240000)
+
+    # Sample at the 187.5 kHz LPF rate for 60 ms and count rising zero crossings
+    step = 64
+    samples = []
+    for _ in range(int(0.060 * 12e6 / step)):
+        await ClockCycles(dut.clk, step)
+        samples.append(to_s16(int(dut.audio_l.value)))
+
+    peak = max(abs(s) for s in samples)
+    assert peak > 2000, f"Real firmware produced no audible tone (peak {peak})"
+    hi, lo = 0.3 * peak, -0.3 * peak
+    state, crossings = None, []
+    for i, s in enumerate(samples):
+        if s > hi and state != "H":
+            if state == "L":
+                crossings.append(i)
+            state = "H"
+        elif s < lo:
+            state = "L"
+    assert len(crossings) >= 10, f"Too few cycles detected ({len(crossings)})"
+    period = (crossings[-1] - crossings[0]) / (len(crossings) - 1) * step / 12e6
+    freq = 1.0 / period
+    dut._log.info(f"Real firmware PC-speaker tone: {freq:.1f} Hz (inc={inc}, peak={peak})")
+    assert 965.0 <= freq <= 1005.0, (
+        f"Expected ~985 Hz for a 1000 Hz BIOS beep with a 12 MHz sound MCU, got {freq:.1f} Hz"
+    )

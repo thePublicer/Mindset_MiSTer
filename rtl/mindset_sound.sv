@@ -11,6 +11,11 @@
 //      multiplier-free 6th-order Butterworth SVF reconstruction LPF
 //      (fc ~ 3.58 kHz, -49 dB at ~9.9 kHz TDM carrier, flat passband) +
 //      14.6 Hz AC-coupling DC blocker (removes Mode 3 sawtooth idle DC)
+//    - Firmware sound modes (253006-001.u16, selected by MCU RAM[0x50]):
+//        Mode 1 = bit 0: 4 sine voices        (~9.1-9.9 kHz TDM loop)
+//        Mode 2 = bit 1: sine + noise voices  (~7.6-8.2 kHz TDM loop)
+//        Mode 3 = bit 2: raw sawtooth voices
+//        Mode 4 = bit 3: host-streamed direct DAC (P2 = 0x80, P1 = host byte)
 //============================================================================
 
 `default_nettype none

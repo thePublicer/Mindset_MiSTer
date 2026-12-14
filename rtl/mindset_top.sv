@@ -7,7 +7,7 @@
 //    - Custom Mindset VDP (0x8320-0x8323) & GCP Blitter (0x8300-0x8301)
 //    - Auxiliary Microcontrollers:
 //        * System i8042 (0x8280-0x8283 @ 7.159 MHz): LEDs, Module ID, INT3, Kbd RX
-//        * On-board Sound i8042 (0x82A0-0x82A3 @ 6.000 MHz) + Stereo Module (0x8080-0x80BF, ID 0x13)
+//        * On-board Sound i8042 (0x82A0-0x82A3 @ 12.000 MHz) + Stereo Module (0x8080-0x80BF, ID 0x13)
 //        * Keyboard/Mouse/Joystick i8749 (@ 6.000 MHz)
 //    - IBM PC Hardware I/O Trap (0x0000-0x7FFF, 0x8040 DMA FIFO, 0x8048 IRQ clear)
 //    - Intel i8272A Floppy Disk Controller (0x8050-0x8062, dual 360 KB DD drives)

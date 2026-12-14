@@ -20,7 +20,7 @@ module mcs48_upi41 #(
 ) (
     input  logic        clk,
     input  logic        reset,
-    input  logic        ce,             // Nominal MCU clock enable (6 MHz or 7.159 MHz)
+    input  logic        ce,             // MCU crystal clock enable (6, 7.159 or 12 MHz)
 
     // 2 KB internal program ROM loader (active while reset or anytime)
     input  logic        rom_wr,
