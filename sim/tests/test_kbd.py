@@ -14,6 +14,7 @@ async def reset_and_load(dut, rom_bytes: dict[int, int]):
     dut.ps2_key.value = 0
     dut.ps2_mouse.value = 0
     dut.joystick_0.value = 0
+    dut.mouse_port_a.value = 0
 
     for _ in range(4):
         await RisingEdge(dut.clk)
@@ -129,3 +130,49 @@ async def test_kbd_matrix_caps_joystick_and_mouse(dut):
         if int(dut.kbd_tx.value) == 0:
             break
     assert int(dut.kbd_tx.value) == 0, "i8749 did not detect all HID inputs and assert kbd_tx=0"
+
+
+@cocotb.test()
+async def test_kbd_mouse_port_a_swap(dut):
+    """Verify mouse_port_a=1 swaps Mouse onto Port A (!src[13]) and Joystick onto Port B (!src[15])."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+
+    # Firmware:
+    #   1. Read Joystick from Port B (!src[15] -> P2=0x7F, P1=0xFF) -> expect Up(0) + B1(4) = 0xEE
+    #   2. Read Mouse X low nibble from Port A (!src[13] -> P2=0xDF, P2[4]=1 X, P2[3]=1 lo)
+    #      Wait: P2 = 0b1101_1111 = 0xDF -> expects btn_r(bit5=0), nib=0x7 -> 0xD7
+    #   3. Re-read Mouse X low nibble on Port A -> must be cleared to 0xD0
+    #   If all pass: ANL P2, #0xBF (kbd_tx=0), JMP $
+    code = [
+        0x23, 0xFF,         # 00: MOV A, #0xFF
+        0x39,               # 02: OUTL P1, A
+        0x23, 0x7F,         # 03: MOV A, #0x7F (Port B)
+        0x3A,               # 05: OUTL P2, A
+        0x08,               # 06: INS A, BUS
+        0xD3, 0xEE,         # 07: XRL A, #0xEE
+        0x96, 0x00,         # 09: JNZ 0x00
+
+        0x23, 0xDF,         # 0B: MOV A, #0xDF (Port A, axis=1 X, lo nib)
+        0x3A,               # 0D: OUTL P2, A
+        0x08,               # 0E: INS A, BUS -> 0xD7 & clears lo nib
+        0xD3, 0xD7,         # 0F: XRL A, #0xD7
+        0x96, 0x00,         # 11: JNZ 0x00
+
+        0x08,               # 13: INS A, BUS -> expects 0xD0
+        0xD3, 0xD0,         # 14: XRL A, #0xD0
+        0x96, 0x00,         # 16: JNZ 0x00
+
+        0x9A, 0xBF,         # 18: ANL P2, #0xBF
+        0x04, 0x1A,         # 1A: JMP 0x1A
+    ]
+    await reset_and_load(dut, {i: b for i, b in enumerate(code)})
+    dut.mouse_port_a.value = 1
+    dut.joystick_0.value = (1 << 3) | (1 << 4)  # Up + B1
+    await send_ps2_mouse(dut, dx=0x47, dy=0x00, btn_l=False, btn_r=True)
+
+    for _ in range(3000):
+        await RisingEdge(dut.clk)
+        if int(dut.kbd_tx.value) == 0:
+            break
+    assert int(dut.kbd_tx.value) == 0, "i8749 did not observe swapped Mouse(Port A) / Joystick(Port B)"
+

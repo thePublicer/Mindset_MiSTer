@@ -4,8 +4,10 @@
 //
 //  Matches MAME mindset.cpp:
 //    - 11-row x 9-bit active-low keyboard matrix (K00-K10, bit 8 on T1)
-//    - Mouse on !src[15] (src[12]=axis 0:Y/1:X, src[11]=nibble, btns in [5:4])
-//    - Joystick on !src[13] (active-low [5:0]: Up, Down, Left, Right, B1, B2)
+//    - Mouse / Joystick selectable between Port A (!src[13]) and Port B (!src[15])
+//        via mouse_port_a (0 = default: Mouse on B, Joystick on A; 1 = swapped)
+//        Mouse: src[12]=axis 0:Y/1:X, src[11]=nibble, btns in [5:4]
+//        Joystick: active-low [5:0]: Up, Down, Left, Right, B1, B2
 //    - Bit-banged serial TX on P2[6] -> System MCU T0
 //============================================================================
 
@@ -25,6 +27,7 @@ module mindset_kbd (
     input  logic [10:0] ps2_key,        // [10]=toggle, [9]=pressed, [8]=ext, [7:0]=Set2 scancode
     input  logic [24:0] ps2_mouse,      // [24]=toggle, [23:16]=dy, [15:8]=dx, [1:0]=R/L btns
     input  logic [15:0] joystick_0,     // [5:0]: B2, B1, Up, Down, Left, Right (active-high)
+    input  logic        mouse_port_a,   // 0 = Mouse on Port B / Joy on A, 1 = Mouse on Port A / Joy on B
 
     // Serial output to System MCU T0
     output logic        kbd_tx
@@ -210,7 +213,10 @@ module mindset_kbd (
     assign unused_mouse_flags = ps2_mouse[7:2];
 
     logic [15:0] scan_src;
-    assign scan_src = {kbd_p2, kbd_p1};
+    logic        mouse_sel, joy_sel;
+    assign scan_src  = {kbd_p2, kbd_p1};
+    assign mouse_sel = mouse_port_a ? !scan_src[13] : !scan_src[15];
+    assign joy_sel   = mouse_port_a ? !scan_src[15] : !scan_src[13];
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -224,8 +230,8 @@ module mindset_kbd (
             next_y = mouse_cnt_y;
             next_x = mouse_cnt_x;
 
-            // Clear the read nibble on INS A, BUS while mouse is selected (!src[15])
-            if (kbd_bus_rd && !scan_src[15]) begin
+            // Clear the read nibble on INS A, BUS while mouse is selected
+            if (kbd_bus_rd && mouse_sel) begin
                 if (scan_src[12]) begin
                     if (scan_src[11]) next_x[3:0] = 4'h0;
                     else              next_x[7:4] = 4'h0;
@@ -267,7 +273,7 @@ module mindset_kbd (
                 scan_res = scan_res & kbd_row[i];
         end
 
-        if (!scan_src[15]) begin
+        if (mouse_sel) begin
             if (scan_src[12])
                 mouse_nib = scan_src[11] ? mouse_cnt_x[3:0] : mouse_cnt_x[7:4];
             else
@@ -276,7 +282,7 @@ module mindset_kbd (
             scan_res   = scan_res & mouse_word;
         end
 
-        if (!scan_src[13]) begin
+        if (joy_sel) begin
             // MiSTer joystick_0: [0]=Right, [1]=Left, [2]=Down, [3]=Up, [4]=B1, [5]=B2
             // Mindset JOYSTICK:  [0]=Up, [1]=Down, [2]=Left, [3]=Right, [4]=B1, [5]=B2 (active-low)
             joy_word = {

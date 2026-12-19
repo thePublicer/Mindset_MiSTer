@@ -48,7 +48,7 @@ class AvalonDdr3Slave:
             assert not (rd and we), "Simultaneous DDRAM_RD and DDRAM_WE"
             if rd or we:
                 assert burst == 1, f"Expected DDRAM_BURSTCNT=1, got {burst}"
-                assert (addr >> 16) == 0x0600, f"Unexpected DDRAM_ADDR high bits: 0x{addr:08X}"
+                assert (addr >> 17) == 0x0300, f"Unexpected DDRAM_ADDR high bits: 0x{addr:08X}"
 
             # Master must keep control/addr/data stable while busy == 1
             if prev_req is not None:
@@ -62,7 +62,7 @@ class AvalonDdr3Slave:
             if busy == 0:
                 prev_req = None
                 if rd or we:
-                    qidx = addr & 0xFFFF
+                    qidx = addr & 0x1FFFF
                     if we:
                         self.write_qword_bytes(qidx, din, be)
                         self.wr_count += 1
@@ -122,7 +122,7 @@ async def reset_dut(dut):
 async def issue_op(dut, word_addr: int, wr: bool, be: int = 0b11, wdata: int = 0) -> tuple[int, int]:
     """Issue a 1-cycle req pulse (matching mindset_top) and return (rdata, cycles_to_ack)."""
     dut.req.value = 1
-    dut.addr.value = word_addr & 0x3FFFF
+    dut.addr.value = word_addr & 0x7FFFF
     dut.wr.value = 1 if wr else 0
     dut.be.value = be & 0x3
     dut.wdata.value = wdata & 0xFFFF
@@ -141,7 +141,7 @@ async def issue_op(dut, word_addr: int, wr: bool, be: int = 0b11, wdata: int = 0
 
 @cocotb.test()
 async def test_ddram_mapping_lanes_cache_and_stalls(dut):
-    """Verify 512 KB 0x3000_0000 mapping, byte-lane writes, 1-line read cache, and random stalls."""
+    """Verify 1 MB 0x3000_0000 mapping (RAM + Cart 1/2), byte-lane writes, read cache, and stalls."""
     cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
     slave = AvalonDdr3Slave(dut, seed=101)
     await reset_dut(dut)
@@ -150,10 +150,9 @@ async def test_ddram_mapping_lanes_cache_and_stalls(dut):
     # Explicitly verify DDRAM_DOUT_READY while DDRAM_BUSY=1 works!
     slave.force_busy_during_ready = True
 
-    # Test edge qwords across full 512 KB range: 0x00000, 0x3FFFF, 0x7FFFF
-    # Word addresses: 0x00000 (byte 0), 0x1FFFF (byte 0x3FFFE), 0x3FFFF (byte 0x7FFFE)
+    # Test edge qwords across full 1 MB range: RAM (0x00000..0x7FFFF), Cart 1 (0x80000..0x9FFFF), Cart 2 (0xC0000..0xDFFFF)
     model = {}
-    for waddr_base in (0x00000, 0x1FFF8, 0x3FFF8):
+    for waddr_base in (0x00000, 0x1FFF8, 0x3FFF8, 0x40000, 0x4FFF8, 0x60000, 0x6FFF8):
         for lane in range(4):
             wa = waddr_base + lane
             val = ((wa * 0x1357) ^ 0xA55A) & 0xFFFF

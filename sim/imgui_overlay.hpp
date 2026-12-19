@@ -51,6 +51,9 @@ struct UiState {
     bool audio_available = false;
     int audio_rate = 48000;
     bool audio_muted = false;
+    int beeper_hz = 2400;
+    bool beeper_enabled = true;
+    bool beeper_changed = false;
     bool fullscreen = false;
     bool fullscreen_changed = false;
 
@@ -58,6 +61,8 @@ struct UiState {
     bool bios_64k = false;
     int ram_kb = 256;
     int vram_kb = 32;
+    bool mouse_port_a = false;
+    bool mouse_port_changed = false;
     bool stereo_en = false;
     bool rs232_en = false;
     bool sasi_en = false;
@@ -321,6 +326,11 @@ private:
                     ImGui::MenuItem("Mute Audio", "Ctrl+Shift+M", &ui.audio_muted);
                     ImGui::TextDisabled("Sample Rate: %d Hz", ui.audio_rate);
                 }
+                ImGui::Separator();
+                if (ImGui::MenuItem("On-Board Beeper (P2.5)", nullptr, &ui.beeper_enabled)) {
+                    ui.beeper_changed = true;
+                }
+                ImGui::TextDisabled("Beeper: %s", ui.beeper_hz > 0 ? "2400 Hz" : "Muted");
                 ImGui::EndMenu();
             }
 
@@ -504,6 +514,10 @@ private:
             ImGui::BulletText("Slot 1 RS-232 UART  : %s", ui.rs232_en  ? "Enabled" : "Disabled");
             ImGui::BulletText("Slot 2 SASI HD (C:) : %s", ui.sasi_en   ? "Enabled" : "Disabled");
             ImGui::BulletText("System NVRAM / RTC  : %s", ui.sys_nvram_en ? "Battery (Auto-Boot)" : "Power Fail");
+            ImGui::BulletText("Mouse Port          : %s", ui.mouse_port_a ? "Port A (Joy on B)" : "Port B (Joy on A)");
+            if (ImGui::Checkbox("Mouse on Port A (Joystick on B)", &ui.mouse_port_a)) {
+                ui.mouse_port_changed = true;
+            }
 
             ImGui::Separator();
             ImGui::Text("Last I/O Port: 0x%04X  Data: 0x%04X", ui.last_io_addr, ui.last_io_data);

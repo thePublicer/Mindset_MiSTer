@@ -57,6 +57,7 @@ localparam CONF_STR = {
 	"-;",
 	"P1,Hardware;",
 	"P1O[17:16],Machine Profile,Auto (by BIOS),M1001 (256K/32K),Mindset II (512K/128K),512K RAM / 32K VRAM;",
+	"P1O[18],Mouse Port,Port B (Default),Port A;",
 	"P1O[2],Stereo Sound Module,Disabled,Enabled;",
 	"P1O[7],RS-232 Serial Module,Disabled,Enabled;",
 	"P1O[14],SASI Hard Disk,Disabled,Enabled;",
@@ -68,6 +69,7 @@ localparam CONF_STR = {
 	"P2O[6:4],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"P2O[9:8],Scanlines,None,25%,50%,75%;",
 	"P2O[11:10],Stereo mix,None,25%,50%,100%;",
+	"P2O[19],On-Board Beeper,Enabled,Muted;",
 	"-;",
 	"T[0],Reset;",
 	"R[0],Reset and close OSD;",
@@ -89,6 +91,7 @@ wire   [7:0] ioctl_index;
 wire  [24:0] ioctl_addr;
 wire   [7:0] ioctl_dout;
 wire         ioctl_wr;
+wire         ioctl_wait;
 
 wire   [2:0] img_mounted;
 wire         img_readonly;
@@ -124,6 +127,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3), .BLKSZ(2)) hps_io
 	.ioctl_addr(ioctl_addr),
 	.ioctl_dout(ioctl_dout),
 	.ioctl_wr(ioctl_wr),
+	.ioctl_wait(ioctl_wait),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
@@ -172,7 +176,7 @@ always @(*) begin
 end
 
 wire        ext_ram_req;
-wire [18:1] ext_ram_addr;
+wire [19:1] ext_ram_addr;
 wire        ext_ram_wr;
 wire  [1:0] ext_ram_be;
 wire [15:0] ext_ram_wdata;
@@ -180,7 +184,7 @@ wire [15:0] ext_ram_rdata;
 wire        ext_ram_ack;
 
 wire ddram_hard_reset = RESET | ~pll_locked;
-wire ddram_soft_reset = reset | (ioctl_download && (ioctl_index[5:0] <= 6'd8));
+wire ddram_soft_reset = reset | (ioctl_download && (ioctl_index[5:0] <= 6'd10) && !ioctl_wait);
 
 assign DDRAM_CLK = clk_sys;
 
@@ -227,11 +231,14 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.ioctl_addr     (ioctl_addr),
 	.ioctl_dout     (ioctl_dout),
 	.ioctl_wr       (ioctl_wr),
+	.ioctl_wait     (ioctl_wait),
 
 	.ps2_key        (ps2_key),
 	.ps2_mouse      (ps2_mouse),
 	.joystick_0     (joystick_0),
+	.mouse_port_a   (status[18]),
 	.stereo_en      (status[2]),
+	.beeper_hz      (status[19] ? 16'd0 : 16'd2400),
 	.rs232_en       (status[7]),
 	.sasi_en        (status[14]),
 	.cart_nvram_en  ({status[13], status[12]}),

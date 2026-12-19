@@ -6,7 +6,11 @@
 //    - Triggered by I/O write to 0x8300
 //    - Reads mailbox header at 0xBFD76 (global_mode), 0xBFD78 (packet_adr),
 //      0xBFD7A (packet_seg), executes 14-word big-endian blit descriptor for
-//      global_mode 0x0005 / 0x0101, and writes status | 0x0700 to 0xBFD74
+//      global_mode 0x0005 / 0x0101 (bit 1 = 0x0002 raises GCP interrupt),
+//      and writes status | (collided ? 0x0700 : 0x0300) to 0xBFD74
+//    - Hardware collision detection (mode[7], kmask[11:8]=mask, kmask[3:0]=val,
+//      mode[10]=all-except invert) compares old destination pixels before write
+//    - GCP interrupt (global_mode[1] or collision) cleared by write to 0x8340
 //    - Modes:
 //        * Pattern Fill (mode[9])
 //        * Fast Word Copy (mode[14])
@@ -27,6 +31,10 @@ module mindset_gcp (
     input  logic        io_wr_en,
     output logic [15:0] io_rdata,
     output logic        io_ack,
+
+    // GCP interrupt clear strobe (0x8340-0x835F write, -RHB IRST) and active-high IRQ output
+    input  logic        irq_clr,
+    output logic        gcp_irq,
 
     // Bus-master memory interface (connected to mindset_top Memory Arbiter)
     output logic        mem_req,
@@ -228,6 +236,7 @@ module mindset_gcp (
     logic        preload;
     logic [3:0]  shift_r;
     logic [15:0] done_status;
+    logic        collided;
 
     // Combinational setup calculations for General Blit (computed in ST_BLIT_DISPATCH)
     logic [15:0] calc_awmask, calc_swmask, calc_mwmask, calc_ewmask;
@@ -316,6 +325,47 @@ module mindset_gcp (
         gen_res_sw = sw16((dst_sw & ~eff_cmask) | (blend_out & eff_cmask));
     end
 
+    // Hardware collision detection: compare destination pixels BEFORE write
+    // against kmask[11:8] (mask, 0 = don't care) and kmask[3:0] (value).
+    // mode[10] ("all-except" mode, INT EFh AH=12h AL=1) inverts per-pixel match.
+    logic       word_collided;
+    logic [3:0] k_mask;
+    logic [3:0] k_val;
+    logic       all_except;
+    assign k_mask     = kmask[11:8];
+    assign k_val      = kmask[3:0];
+    assign all_except = mode[10];
+
+    always_comb begin
+        word_collided = 1'b0;
+        case (mode[12:11])
+            2'd0: begin // 1 bpp (16 pixels)
+                for (int p = 0; p < 16; p++) begin
+                    if (eff_cmask[p] && ((((dst_sw[p] ^ k_val[0]) & k_mask[0]) == 1'b0) != all_except))
+                        word_collided = 1'b1;
+                end
+            end
+            2'd1: begin // 2 bpp (8 pixels)
+                for (int p = 0; p < 8; p++) begin
+                    if ((|eff_cmask[2*p +: 2]) && ((((dst_sw[2*p +: 2] ^ k_val[1:0]) & k_mask[1:0]) == 2'b00) != all_except))
+                        word_collided = 1'b1;
+                end
+            end
+            2'd2: begin // 4 bpp (4 pixels)
+                for (int p = 0; p < 4; p++) begin
+                    if ((|eff_cmask[4*p +: 4]) && ((((dst_sw[4*p +: 4] ^ k_val[3:0]) & k_mask[3:0]) == 4'b0000) != all_except))
+                        word_collided = 1'b1;
+                end
+            end
+            default: begin // 8 bpp (2 pixels)
+                for (int p = 0; p < 2; p++) begin
+                    if ((|eff_cmask[8*p +: 8]) && ((((dst_sw[8*p +: 4] ^ k_val[3:0]) & k_mask[3:0]) == 4'b0000) != all_except))
+                        word_collided = 1'b1;
+                end
+            end
+        endcase
+    end
+
     // Physical address helpers
     logic [15:0] pkt_word_ofs;
     logic [19:0] pkt_phys_addr;
@@ -400,15 +450,20 @@ module mindset_gcp (
             preload     <= 1'b0;
             shift_r     <= 4'd0;
             done_status <= 16'h0000;
+            collided    <= 1'b0;
+            gcp_irq     <= 1'b0;
         end else begin
             io_ack <= 1'b0;
+            if (irq_clr)
+                gcp_irq <= 1'b0;
 
             case (state)
                 ST_IDLE: begin
                     if (io_fire) begin
-                        if (io_wr_en)
-                            state <= ST_HDR_MODE;
-                        else
+                        if (io_wr_en) begin
+                            collided <= 1'b0;
+                            state    <= ST_HDR_MODE;
+                        end else
                             io_ack <= 1'b1;
                     end
                 end
@@ -435,7 +490,7 @@ module mindset_gcp (
                 end
 
                 ST_HDR_CHECK: begin
-                    if (global_mode == 16'h0005 || global_mode == 16'h0101) begin
+                    if (((global_mode & 16'hFFFD) == 16'h0005) || ((global_mode & 16'hFFFD) == 16'h0101)) begin
                         pkt_idx <= 4'd0;
                         state   <= ST_PKT_FETCH;
                     end else begin
@@ -594,6 +649,8 @@ module mindset_gcp (
 
                 ST_GEN_RD_DST: begin
                     if (op_done) begin
+                        if (mode[7] && word_collided)
+                            collided <= 1'b1;
                         tmp_word <= gen_res_sw;
                         state    <= ST_GEN_WR_DST;
                     end
@@ -627,13 +684,15 @@ module mindset_gcp (
                 // --- Completion Status Update at 0xBFD74 ---
                 ST_DONE_RD: begin
                     if (op_done) begin
-                        done_status <= op_rdata | 16'h0700;
+                        done_status <= op_rdata | (collided ? 16'h0700 : 16'h0300);
                         state       <= ST_DONE_WR;
                     end
                 end
 
                 ST_DONE_WR: begin
                     if (op_done) begin
+                        if ((global_mode[1] || collided) && !irq_clr)
+                            gcp_irq <= 1'b1;
                         io_ack <= 1'b1;
                         state  <= ST_IDLE;
                     end
@@ -650,7 +709,7 @@ module mindset_gcp (
 
     always_ff @(posedge clk) begin
         if (dbg_log_gcp) begin
-            if (state == ST_HDR_CHECK && global_mode != 16'h0005 && global_mode != 16'h0101) begin
+            if (state == ST_HDR_CHECK && ((global_mode & 16'hFFFD) != 16'h0005) && ((global_mode & 16'hFFFD) != 16'h0101)) begin
                 $display("GCP: gmode=%04X pkt=%04X:%04X (unhandled)",
                          global_mode, packet_seg, packet_adr);
             end else if (state == ST_BLIT_DISPATCH) begin
@@ -659,6 +718,8 @@ module mindset_gcp (
                          src_seg, src_adr, src_sft[3:0],
                          dst_seg, dst_adr, dst_sft[3:0],
                          width, height, sy, dy, rmask, wmask, kmask);
+            end else if (state == ST_DONE_RD && op_done && mode[7]) begin
+                $display("GCP: collision %s", collided ? "hit" : "miss");
             end
         end
     end

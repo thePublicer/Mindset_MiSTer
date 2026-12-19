@@ -33,22 +33,27 @@ module mindset_top #(
     //     M1001 (38 KB):  0x0000-0x7FFF BIOS (32 KB), 0x8000-0x97FF Sys/Snd/Kbd MCUs (3x 2 KB)
     //     Mindset II (70 KB): 0x0000-0xFFFF BIOS (64 KB), 0x10000-0x117FF Sys/Snd/Kbd MCUs (3x 2 KB)
     //   and separate ioctl indices: 0=BIOS, 1=Sys, 2=Sound, 3=Kbd,
-    //   4=Cart 1 (0x80000, up to 64 KB + optional 4 KB NVRAM at +0x10000),
-    //   5=Cart 2 (0xC0000, up to 32 KB + optional 4 KB NVRAM at +0x10000),
+    //   4=Cart 1 ROM (0x80000-0x9FFFF, up to 128 KB),
+    //   5=Cart 2 ROM (0xC0000-0xDFFFF, up to 128 KB),
     //   6=System MCU 32-byte battery-backed NVRAM (RAM[0x20-0x3F]),
     //   7=Cart 1 pure 64 KB NVRAM preload (keeps Cart 1 writable),
-    //   8=Cart 2 pure 32 KB NVRAM preload (keeps Cart 2 writable)
+    //   8=Cart 2 pure 32 KB NVRAM preload (keeps Cart 2 writable),
+    //   9=Cart 1 hybrid 4 KB NVRAM preload (0x90000),
+    //   10=Cart 2 hybrid 4 KB NVRAM preload (0xD0000)
     input  logic        ioctl_download,
     input  logic [7:0]  ioctl_index,
     input  logic [24:0] ioctl_addr,
     input  logic [7:0]  ioctl_dout,
     input  logic        ioctl_wr,
+    output logic        ioctl_wait,
 
     // HID & Configuration inputs
     input  logic [10:0] ps2_key,
     input  logic [24:0] ps2_mouse,
     input  logic [15:0] joystick_0,
+    input  logic        mouse_port_a,   // 0=Mouse on Port B / Joy on A, 1=swapped
     input  logic        stereo_en,
+    input  logic [15:0] beeper_hz,      // P2[5] buzzer pitch in Hz (0 = muted)
     input  logic        rs232_en,
     input  logic        sasi_en,
     input  logic [1:0]  cart_nvram_en,
@@ -65,9 +70,9 @@ module mindset_top #(
     input  logic [15:0] cart_nv_rd_addr,
     output logic [7:0]  cart_nv_rd_data,
 
-    // External System RAM interface (active when USE_EXT_RAM=1, e.g. MiSTer DDR3)
+    // External System RAM + Cart ROM/NVRAM interface (active when USE_EXT_RAM=1, e.g. MiSTer DDR3)
     output logic        ext_ram_req,
-    output logic [18:1] ext_ram_addr,
+    output logic [19:1] ext_ram_addr,
     output logic        ext_ram_wr,
     output logic [1:0]  ext_ram_be,
     output logic [15:0] ext_ram_wdata,
@@ -172,7 +177,7 @@ module mindset_top #(
         if (reset)
             cpu_reset <= 1'b1;
         else
-            cpu_reset <= ioctl_download && (ioctl_index[5:0] <= 6'd8);
+            cpu_reset <= ioctl_download && (ioctl_index[5:0] <= 6'd10);
     end
 
     // -------------------------------------------------------------------------
@@ -310,11 +315,12 @@ module mindset_top #(
     logic        trap_int;
     logic        trap_drq;
     logic        rs232_uart_irq;
+    logic        gcp_irq;
 
     logic [3:0]  pcb_ext_int;
     logic [1:0]  pcb_ext_drq;
     assign pcb_ext_int = {
-        ext_int[3] | syscpu_int3,
+        ext_int[3] | syscpu_int3 | gcp_irq,
         ext_int[2] | vdp_irq_scanline,
         ext_int[1] | vdp_irq_vblank,
         ext_int[0] | fdc_int | trap_int | rs232_uart_irq
@@ -533,52 +539,36 @@ module mindset_top #(
     logic sel_cart2;
     logic sel_cart2_nv;
     logic cart1_loaded;
+    logic cart1_is_128k;
     logic cart2_loaded;
+    logic cart2_is_64k;
+    logic cart2_is_128k;
 
     assign sel_ram      = eff_ram_512k  ? (mem_addr[19] == 1'b0)       : (mem_addr[19:18] == 2'b00);
-    assign sel_cart1    = (mem_addr[19:16] == 4'h8) && (cart1_loaded || cart_nvram_en[0]);
-    assign sel_cart1_nv = (mem_addr[19:16] == 4'h9) && (cart1_loaded && cart_nvram_en[0]);
+    assign sel_cart1    = ((mem_addr[19:16] == 4'h8) && (cart1_loaded || cart_nvram_en[0])) ||
+                          ((mem_addr[19:16] == 4'h9) && cart1_loaded && cart1_is_128k);
+    assign sel_cart1_nv = (mem_addr[19:16] == 4'h9) && cart1_loaded && !cart1_is_128k && cart_nvram_en[0];
     assign sel_vram     = eff_vram_128k ? (mem_addr[19:17] == 3'b101)  : (mem_addr[19:15] == 5'b10111);
-    assign sel_cart2    = (mem_addr[19:16] == 4'hC) && (cart2_loaded || cart_nvram_en[1]);
-    assign sel_cart2_nv = (mem_addr[19:16] == 4'hD) && (cart2_loaded && cart_nvram_en[1]);
+    assign sel_cart2    = ((mem_addr[19:16] == 4'hC) && (cart2_loaded || cart_nvram_en[1])) ||
+                          ((mem_addr[19:16] == 4'hD) && cart2_loaded && cart2_is_128k);
+    assign sel_cart2_nv = (mem_addr[19:16] == 4'hD) && cart2_loaded && !cart2_is_128k && cart_nvram_en[1];
     assign sel_rom      = bios_is_64k  ? (mem_addr[19:16] == 4'hF) : (mem_addr[19:15] == 5'b11111);
 
-    // 256/512 KB System RAM (on-chip BRAM for simulation, or external DDR3 on MiSTer)
+    // 256/512 KB System RAM + 128 KB Cart 1/2 (on-chip BRAM for simulation, or external DDR3 on MiSTer)
     logic [18:1] ram_word_addr;
     logic [7:0]  ram_q_lo, ram_q_hi;
-    assign ram_word_addr = eff_ram_512k ? mem_addr[18:1] : {1'b0, mem_addr[17:1]};
-
-    generate
-        if (!USE_EXT_RAM) begin : g_internal_ram
-            logic [7:0] sys_ram_lo [0:262143];
-            logic [7:0] sys_ram_hi [0:262143];
-
-            always_ff @(posedge clk_sys) begin
-                if (mem_access && sel_ram && mem_wr_en && mem_bytesel[0])
-                    sys_ram_lo[ram_word_addr] <= mem_wdata[7:0];
-                ram_q_lo <= sys_ram_lo[ram_word_addr];
-            end
-
-            always_ff @(posedge clk_sys) begin
-                if (mem_access && sel_ram && mem_wr_en && mem_bytesel[1])
-                    sys_ram_hi[ram_word_addr] <= mem_wdata[15:8];
-                ram_q_hi <= sys_ram_hi[ram_word_addr];
-            end
-
-            assign ext_ram_req   = 1'b0;
-            assign ext_ram_addr  = 18'd0;
-            assign ext_ram_wr    = 1'b0;
-            assign ext_ram_be    = 2'b00;
-            assign ext_ram_wdata = 16'h0000;
-        end else begin : g_external_ram
-            assign ext_ram_req   = !cpu_reset && mem_access && sel_ram;
-            assign ext_ram_addr  = ram_word_addr;
-            assign ext_ram_wr    = mem_wr_en;
-            assign ext_ram_be    = mem_bytesel;
-            assign ext_ram_wdata = mem_wdata;
-            assign {ram_q_hi, ram_q_lo} = ext_ram_rdata;
-        end
-    endgenerate
+    logic [7:0]  cart1_q_lo, cart1_q_hi;
+    logic [7:0]  cart2_q_lo, cart2_q_hi;
+    logic [15:0] cart1_word_addr, cart2_word_addr;
+    logic        cart1_cpu_wr, cart2_cpu_wr;
+    logic        sel_cart1_ext_op, sel_cart2_ext_op;
+    assign ram_word_addr    = eff_ram_512k ? mem_addr[18:1] : {1'b0, mem_addr[17:1]};
+    assign cart1_word_addr  = mem_addr[16:1];
+    assign cart2_word_addr  = (cart2_loaded && cart2_is_64k) ? mem_addr[16:1] : {2'b00, mem_addr[14:1]};
+    assign cart1_cpu_wr     = mem_access && sel_cart1 && !mem_addr[16] && mem_wr_en && !cart1_loaded && cart_nvram_en[0];
+    assign cart2_cpu_wr     = mem_access && sel_cart2 && !mem_addr[16] && mem_wr_en && !cart2_loaded && cart_nvram_en[1];
+    assign sel_cart1_ext_op = sel_cart1 && (!mem_wr_en || cart1_cpu_wr);
+    assign sel_cart2_ext_op = sel_cart2 && (!mem_wr_en || cart2_cpu_wr);
 
     // 32/128 KB Dual-Port Video RAM (Port A: CPU/DMA/GCP, Port B: VDP scanout)
     logic [7:0]  vram_lo [0:65535];
@@ -638,20 +628,163 @@ module mindset_top #(
                                      ((ioctl_index == 8'd0) && ((ioctl_addr[24:11] == 14'h0012) || (ioctl_addr[24:11] == 14'h0022))) ||
                                      ((ioctl_index == 8'd3) && (ioctl_addr[24:11] == 14'd0))
                                  );
-    assign cart1_dl_wr         = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:16] == 9'd0);
-    assign cart1_nv_dl_wr      = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4) && (ioctl_addr[24:12] == 13'h0010);
-    assign cart2_dl_wr         = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:15] == 10'd0);
-    assign cart2_nv_dl_wr      = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5) && (ioctl_addr[24:12] == 13'h0010);
-    assign sys_nvram_dl_wr     = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd6) && (ioctl_addr[24:5] == 20'd0);
-    assign cart1_pure_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd7) && (ioctl_addr[24:16] == 9'd0);
-    assign cart2_pure_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd8) && (ioctl_addr[24:15] == 10'd0);
+    assign cart1_dl_wr         = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd4)  && (ioctl_addr[24:17] == 8'd0);
+    assign cart2_dl_wr         = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd5)  && (ioctl_addr[24:17] == 8'd0);
+    assign sys_nvram_dl_wr     = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd6)  && (ioctl_addr[24:5]  == 20'd0);
+    assign cart1_pure_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd7)  && (ioctl_addr[24:16] == 9'd0);
+    assign cart2_pure_nv_dl_wr = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd8)  && (ioctl_addr[24:15] == 10'd0);
+    assign cart1_nv_dl_wr      = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd9)  && (ioctl_addr[24:12] == 13'h0000);
+    assign cart2_nv_dl_wr      = ioctl_download && ioctl_wr && (ioctl_index[5:0] == 6'd10) && (ioctl_addr[24:12] == 13'h0000);
 
     always_ff @(posedge clk_sys) begin
-        if (cart1_dl_wr)
+        if (cart1_dl_wr) begin
             cart1_loaded <= 1'b1;
-        if (cart2_dl_wr)
+            if (ioctl_addr == 25'd0)
+                cart1_is_128k <= 1'b0;
+            else if (ioctl_addr[16])
+                cart1_is_128k <= 1'b1;
+        end
+        if (cart2_dl_wr) begin
             cart2_loaded <= 1'b1;
+            if (ioctl_addr == 25'd0) begin
+                cart2_is_64k  <= 1'b0;
+                cart2_is_128k <= 1'b0;
+            end else begin
+                if (ioctl_addr[15] || ioctl_addr[16])
+                    cart2_is_64k <= 1'b1;
+                if (ioctl_addr[16])
+                    cart2_is_128k <= 1'b1;
+            end
+        end
     end
+
+    generate
+        if (!USE_EXT_RAM) begin : g_internal_ram
+            logic [7:0] sys_ram_lo [0:262143];
+            logic [7:0] sys_ram_hi [0:262143];
+
+            always_ff @(posedge clk_sys) begin
+                if (mem_access && sel_ram && mem_wr_en && mem_bytesel[0])
+                    sys_ram_lo[ram_word_addr] <= mem_wdata[7:0];
+                ram_q_lo <= sys_ram_lo[ram_word_addr];
+            end
+
+            always_ff @(posedge clk_sys) begin
+                if (mem_access && sel_ram && mem_wr_en && mem_bytesel[1])
+                    sys_ram_hi[ram_word_addr] <= mem_wdata[15:8];
+                ram_q_hi <= sys_ram_hi[ram_word_addr];
+            end
+
+            // Front Cartridge Slot 1 (Left): 128 KB ROM (0x80000-0x9FFFF) / 64 KB Pure NVRAM (0x80000-0x8FFFF)
+            logic [7:0]  cart1_lo [0:65535];
+            logic [7:0]  cart1_hi [0:65535];
+            logic [15:0] cart1_raddr;
+            assign cart1_raddr = cart_nv_rd_en ? {1'b0, cart_nv_rd_addr[15:1]} : cart1_word_addr;
+
+            always_ff @(posedge clk_sys) begin
+                if ((cart1_dl_wr || cart1_pure_nv_dl_wr) && !ioctl_addr[0])
+                    cart1_lo[ioctl_addr[16:1]] <= ioctl_dout;
+                else if (cart1_cpu_wr && mem_bytesel[0])
+                    cart1_lo[cart1_word_addr] <= mem_wdata[7:0];
+                cart1_q_lo <= cart1_lo[cart1_raddr];
+            end
+
+            always_ff @(posedge clk_sys) begin
+                if ((cart1_dl_wr || cart1_pure_nv_dl_wr) && ioctl_addr[0])
+                    cart1_hi[ioctl_addr[16:1]] <= ioctl_dout;
+                else if (cart1_cpu_wr && mem_bytesel[1])
+                    cart1_hi[cart1_word_addr] <= mem_wdata[15:8];
+                cart1_q_hi <= cart1_hi[cart1_raddr];
+            end
+
+            // Front Cartridge Slot 2 (Right): 128 KB ROM (0xC0000-0xDFFFF) / 32 KB Pure NVRAM (0xC0000-0xC7FFF)
+            logic [7:0]  cart2_lo [0:65535];
+            logic [7:0]  cart2_hi [0:65535];
+            logic [15:0] cart2_raddr;
+            assign cart2_raddr = cart_nv_rd_en ? {2'b00, cart_nv_rd_addr[14:1]} : cart2_word_addr;
+
+            always_ff @(posedge clk_sys) begin
+                if ((cart2_dl_wr || cart2_pure_nv_dl_wr) && !ioctl_addr[0])
+                    cart2_lo[ioctl_addr[16:1]] <= ioctl_dout;
+                else if (cart2_cpu_wr && mem_bytesel[0])
+                    cart2_lo[cart2_word_addr] <= mem_wdata[7:0];
+                cart2_q_lo <= cart2_lo[cart2_raddr];
+            end
+
+            always_ff @(posedge clk_sys) begin
+                if ((cart2_dl_wr || cart2_pure_nv_dl_wr) && ioctl_addr[0])
+                    cart2_hi[ioctl_addr[16:1]] <= ioctl_dout;
+                else if (cart2_cpu_wr && mem_bytesel[1])
+                    cart2_hi[cart2_word_addr] <= mem_wdata[15:8];
+                cart2_q_hi <= cart2_hi[cart2_raddr];
+            end
+
+            assign ioctl_wait    = 1'b0;
+            assign ext_ram_req   = 1'b0;
+            assign ext_ram_addr  = 19'd0;
+            assign ext_ram_wr    = 1'b0;
+            assign ext_ram_be    = 2'b00;
+            assign ext_ram_wdata = 16'h0000;
+        end else begin : g_external_ram
+            // Single-byte DDR3 download FSM for Cart 1/2 ROM & pure NVRAM (saves 96 M10K blocks on DE10-Nano)
+            logic        ext_dl_wr;
+            logic        ext_dl_active;
+            logic        ext_dl_req;
+            logic [19:1] ext_dl_addr;
+            logic [1:0]  ext_dl_be;
+            logic [15:0] ext_dl_wdata;
+            logic        sel_ext_cpu;
+
+            assign ext_dl_wr = cart1_dl_wr || cart2_dl_wr || cart1_pure_nv_dl_wr || cart2_pure_nv_dl_wr;
+
+            always_ff @(posedge clk_sys) begin
+                if (reset) begin
+                    ext_dl_active <= 1'b0;
+                    ext_dl_req    <= 1'b0;
+                    ext_dl_addr   <= 19'd0;
+                    ext_dl_be     <= 2'b00;
+                    ext_dl_wdata  <= 16'h0000;
+                end else begin
+                    ext_dl_req <= 1'b0;
+                    if (ext_dl_wr) begin
+                        ext_dl_active <= 1'b1;
+                        ext_dl_req    <= 1'b1;
+                        ext_dl_addr   <= (cart1_dl_wr || cart1_pure_nv_dl_wr)
+                                         ? {3'b100, ioctl_addr[16:1]}
+                                         : {3'b110, ioctl_addr[16:1]};
+                        ext_dl_be     <= ioctl_addr[0] ? 2'b10 : 2'b01;
+                        ext_dl_wdata  <= {ioctl_dout, ioctl_dout};
+                    end else if (ext_dl_active && ext_ram_ack) begin
+                        ext_dl_active <= 1'b0;
+                    end
+                end
+            end
+
+            assign ioctl_wait  = ext_dl_active || ext_dl_wr;
+            assign sel_ext_cpu = sel_ram || sel_cart1_ext_op || sel_cart2_ext_op;
+
+            assign ext_ram_req   = ext_dl_active ? ext_dl_req : (!cpu_reset && mem_access && sel_ext_cpu);
+            assign ext_ram_addr  = ext_dl_active ? ext_dl_addr
+                                 : sel_ram       ? {1'b0, ram_word_addr}
+                                 : sel_cart1     ? {3'b100, cart1_word_addr}
+                                                 : {3'b110, cart2_word_addr};
+            assign ext_ram_wr    = ext_dl_active ? 1'b1
+                                 : sel_ram       ? mem_wr_en
+                                 : sel_cart1     ? cart1_cpu_wr
+                                                 : cart2_cpu_wr;
+            assign ext_ram_be    = ext_dl_active ? ext_dl_be : mem_bytesel;
+            assign ext_ram_wdata = ext_dl_active ? ext_dl_wdata : mem_wdata;
+
+            assign {ram_q_hi,   ram_q_lo}   = ext_ram_rdata;
+            assign {cart1_q_hi, cart1_q_lo} = ext_ram_rdata;
+            assign {cart2_q_hi, cart2_q_lo} = ext_ram_rdata;
+
+            /* verilator lint_off UNUSEDSIGNAL */
+            logic [3:0] unused_cart_nv_rd_hi;
+            assign unused_cart_nv_rd_hi = cart_nv_rd_addr[15:12];
+            /* verilator lint_on UNUSEDSIGNAL */
+        end
+    endgenerate
 
     always_ff @(posedge clk_sys) begin
         if (bios_dl_wr && !ioctl_addr[0])
@@ -665,31 +798,7 @@ module mindset_top #(
         rom_q_hi <= bios_rom_hi[bios_rd_addr];
     end
 
-    // Front Cartridge Slot 1 (Left): 64 KB ROM / NVRAM (0x80000-0x8FFFF) + 4 KB Hybrid NVRAM (0x90000-0x90FFF)
-    logic [7:0]  cart1_lo    [0:32767];
-    logic [7:0]  cart1_hi    [0:32767];
-    logic [7:0]  cart1_q_lo, cart1_q_hi;
-    logic        cart1_cpu_wr;
-    logic [14:0] cart1_raddr;
-    assign cart1_cpu_wr = mem_access && sel_cart1 && mem_wr_en && !cart1_loaded && cart_nvram_en[0];
-    assign cart1_raddr  = cart_nv_rd_en ? cart_nv_rd_addr[15:1] : mem_addr[15:1];
-
-    always_ff @(posedge clk_sys) begin
-        if ((cart1_dl_wr || cart1_pure_nv_dl_wr) && !ioctl_addr[0])
-            cart1_lo[ioctl_addr[15:1]] <= ioctl_dout;
-        else if (cart1_cpu_wr && mem_bytesel[0])
-            cart1_lo[mem_addr[15:1]] <= mem_wdata[7:0];
-        cart1_q_lo <= cart1_lo[cart1_raddr];
-    end
-
-    always_ff @(posedge clk_sys) begin
-        if ((cart1_dl_wr || cart1_pure_nv_dl_wr) && ioctl_addr[0])
-            cart1_hi[ioctl_addr[15:1]] <= ioctl_dout;
-        else if (cart1_cpu_wr && mem_bytesel[1])
-            cart1_hi[mem_addr[15:1]] <= mem_wdata[15:8];
-        cart1_q_hi <= cart1_hi[cart1_raddr];
-    end
-
+    // Front Cartridge Slot 1 (Left): 4 KB Hybrid NVRAM (0x90000-0x90FFF)
     logic [7:0]  cart1_nv_lo [0:2047];
     logic [7:0]  cart1_nv_hi [0:2047];
     logic [7:0]  cart1_nv_q_lo, cart1_nv_q_hi;
@@ -712,31 +821,7 @@ module mindset_top #(
         cart1_nv_q_hi <= cart1_nv_hi[cart1_nv_raddr];
     end
 
-    // Front Cartridge Slot 2 (Right): 32 KB ROM / NVRAM (0xC0000-0xCFFFF) + 4 KB Hybrid NVRAM (0xD0000-0xD0FFF)
-    logic [7:0]  cart2_lo    [0:16383];
-    logic [7:0]  cart2_hi    [0:16383];
-    logic [7:0]  cart2_q_lo, cart2_q_hi;
-    logic        cart2_cpu_wr;
-    logic [13:0] cart2_raddr;
-    assign cart2_cpu_wr = mem_access && sel_cart2 && mem_wr_en && !cart2_loaded && cart_nvram_en[1];
-    assign cart2_raddr  = cart_nv_rd_en ? cart_nv_rd_addr[14:1] : mem_addr[14:1];
-
-    always_ff @(posedge clk_sys) begin
-        if ((cart2_dl_wr || cart2_pure_nv_dl_wr) && !ioctl_addr[0])
-            cart2_lo[ioctl_addr[14:1]] <= ioctl_dout;
-        else if (cart2_cpu_wr && mem_bytesel[0])
-            cart2_lo[mem_addr[14:1]] <= mem_wdata[7:0];
-        cart2_q_lo <= cart2_lo[cart2_raddr];
-    end
-
-    always_ff @(posedge clk_sys) begin
-        if ((cart2_dl_wr || cart2_pure_nv_dl_wr) && ioctl_addr[0])
-            cart2_hi[ioctl_addr[14:1]] <= ioctl_dout;
-        else if (cart2_cpu_wr && mem_bytesel[1])
-            cart2_hi[mem_addr[14:1]] <= mem_wdata[15:8];
-        cart2_q_hi <= cart2_hi[cart2_raddr];
-    end
-
+    // Front Cartridge Slot 2 (Right): 4 KB Hybrid NVRAM (0xD0000-0xD0FFF)
     logic [7:0]  cart2_nv_lo [0:2047];
     logic [7:0]  cart2_nv_hi [0:2047];
     logic [7:0]  cart2_nv_q_lo, cart2_nv_q_hi;
@@ -777,7 +862,7 @@ module mindset_top #(
     end
 
     // Memory arbiter busy + region tracking (1-cycle BRAM, multi-cycle DDR3 when USE_EXT_RAM=1)
-    assign mem_done = mem_busy && ((USE_EXT_RAM && (mem_region_r == 3'd1)) ? ext_ram_ack : 1'b1);
+    assign mem_done = mem_busy && ((USE_EXT_RAM && ((mem_region_r == 3'd1) || (mem_region_r == 3'd4) || (mem_region_r == 3'd6))) ? ext_ram_ack : 1'b1);
 
     always_ff @(posedge clk_sys) begin
         if (cpu_reset) begin
@@ -797,11 +882,11 @@ module mindset_top #(
             else if (sel_rom)
                 mem_region_r <= 3'd3;
             else if (sel_cart1)
-                mem_region_r <= 3'd4;
+                mem_region_r <= (!USE_EXT_RAM || sel_cart1_ext_op) ? 3'd4 : 3'd0;
             else if (sel_cart1_nv)
                 mem_region_r <= 3'd5;
             else if (sel_cart2)
-                mem_region_r <= 3'd6;
+                mem_region_r <= (!USE_EXT_RAM || sel_cart2_ext_op) ? 3'd6 : 3'd0;
             else if (sel_cart2_nv)
                 mem_region_r <= 3'd7;
             else
@@ -883,6 +968,7 @@ module mindset_top #(
     logic sndcpu_io_sel;
     logic vdp_io_sel;
     logic gcp_io_sel;
+    logic gcp_irst_sel;
 
     assign trap_win_sel    = (io_bus_addr[15] == 1'b0) && !io_grant_dma;
     assign trap_dma_sel    = (io_bus_addr[15:1] == 15'h4020);
@@ -902,6 +988,7 @@ module mindset_top #(
     assign sndcpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1010_00);
     assign vdp_io_sel      = (io_bus_addr[15:2] == 14'b1000_0011_0010_00);
     assign gcp_io_sel      = (io_bus_addr[15:1] == 15'h4180);
+    assign gcp_irst_sel    = (io_bus_addr[15:5] == 11'b1000_0011_010);
 
     // Single-cycle I/O slave strobes
     logic        trap_access_stb, trap_dma_rd_stb, trap_en_stb, trap_clr_stb, trap_dis_stb;
@@ -924,6 +1011,7 @@ module mindset_top #(
     logic [7:0]  syscpu_host_rdata;
     logic [7:0]  snd_ob_rdata;
     logic [7:0]  snd_slot0_rdata;
+    logic        gcp_irq_clr_stb;
 
     assign trap_access_stb    = io_start && trap_win_sel;
     assign trap_dma_rd_stb    = io_start && trap_dma_sel    && !io_bus_wr_en;
@@ -951,6 +1039,7 @@ module mindset_top #(
     assign snd_ob_wr      = io_start && sndcpu_io_sel &&  io_bus_wr_en && io_bus_bytesel[0];
     assign snd_slot0_rd   = io_start && slot0_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
     assign snd_slot0_wr   = io_start && slot0_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
+    assign gcp_irq_clr_stb = io_start && gcp_irst_sel && io_bus_wr_en;
 
     logic        vdp_io_access;
     logic        vdp_io_wr_en;
@@ -1100,7 +1189,7 @@ module mindset_top #(
 `endif
 
     // -------------------------------------------------------------------------
-    // Mindset Graphics Co-Processor (GCP Blitter, 0x8300 - 0x8301)
+    // Mindset Graphics Co-Processor (GCP Blitter, 0x8300 - 0x8301, 0x8340 IRST)
     // -------------------------------------------------------------------------
     mindset_gcp gcp (
         .clk         (clk_sys),
@@ -1109,6 +1198,8 @@ module mindset_top #(
         .io_wr_en    (gcp_io_wr_en),
         .io_rdata    (gcp_io_rdata),
         .io_ack      (gcp_io_ack),
+        .irq_clr     (gcp_irq_clr_stb),
+        .gcp_irq     (gcp_irq),
         .mem_req     (gcp_mem_req),
         .mem_addr    (gcp_mem_addr),
         .mem_wr_en   (gcp_mem_wr_en),
@@ -1156,16 +1247,17 @@ module mindset_top #(
     logic kbd_tx;
 
     mindset_kbd kbd (
-        .clk        (clk_sys),
-        .reset      (cpu_reset),
-        .ce_6m      (ce_6m),
-        .rom_wr     (kbdcpu_rom_wr),
-        .rom_addr   (ioctl_addr[10:0]),
-        .rom_wdata  (ioctl_dout),
-        .ps2_key    (ps2_key),
-        .ps2_mouse  (ps2_mouse),
-        .joystick_0 (joystick_0),
-        .kbd_tx     (kbd_tx)
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .ce_6m        (ce_6m),
+        .rom_wr       (kbdcpu_rom_wr),
+        .rom_addr     (ioctl_addr[10:0]),
+        .rom_wdata    (ioctl_dout),
+        .ps2_key      (ps2_key),
+        .ps2_mouse    (ps2_mouse),
+        .joystick_0   (joystick_0),
+        .mouse_port_a (mouse_port_a),
+        .kbd_tx       (kbd_tx)
     );
 
     // -------------------------------------------------------------------------
@@ -1342,7 +1434,7 @@ module mindset_top #(
         .rom_wr        (syscpu_rom_wr),
         .rom_addr      (ioctl_addr[10:0]),
         .rom_wdata     (ioctl_dout),
-        .p1_in         (8'hFF),
+        .p1_in         ({~gcp_irq, 7'b111_1111}),
         .p1_out        (sys_p1_out),
         .p1_wr_pulse   (sys_p1_wr),
         .p2_in         (8'hFF),
@@ -1384,6 +1476,8 @@ module mindset_top #(
         .ce_12m         (ce_12m),
         .stereo_en      (stereo_en),
         .module_id_mode (module_id_mode),
+        .beeper_on      (~sys_p2_out[5]),
+        .beeper_hz      (beeper_hz),
         .rom_wr         (sndcpu_rom_wr),
         .rom_addr       (ioctl_addr[10:0]),
         .rom_wdata      (ioctl_dout),

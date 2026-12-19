@@ -145,7 +145,7 @@ def mame_gcp_oracle(mem: bytearray):
                     src_adr = (src_adr + sy) & 0xFFFF
                 dst_adr = (dst_adr + dy) & 0xFFFF
 
-    write_word(mem, 0xBFD74, read_word(mem, 0xBFD74) | 0x0700)
+    write_word(mem, 0xBFD74, read_word(mem, 0xBFD74) | 0x0300)
 
 
 def setup_packet(mem: bytearray, global_mode: int, pkt_seg: int, pkt_adr: int, fields: dict):
@@ -167,6 +167,7 @@ async def reset_gcp(dut):
     dut.reset.value = 1
     dut.io_access.value = 0
     dut.io_wr_en.value = 0
+    dut.irq_clr.value = 0
     dut.mem_rdata.value = 0
     dut.mem_ack.value = 0
     for _ in range(4):
@@ -226,7 +227,7 @@ async def test_gcp_pattern_fill_fast_copy_and_noop(dut):
     mame_gcp_oracle(ref)
     await run_gcp_blit(dut, mem)
     assert mem == ref
-    assert read_word(mem, 0xBFD74) == 0x0705
+    assert read_word(mem, 0xBFD74) == 0x0305
 
     # 2) Pattern fill (mode[9]=1): fill 12 bytes (6 words) at 0xB8100 with raw word at 0x00200
     mem = bytearray(0xC0000)
@@ -382,7 +383,7 @@ def bitstream_copy_oracle(mem: bytearray, fields: dict):
                 mem[d_addr] |= mask
             else:
                 mem[d_addr] &= ~mask & 0xFF
-    write_word(mem, 0xBFD74, read_word(mem, 0xBFD74) | 0x0700)
+    write_word(mem, 0xBFD74, read_word(mem, 0xBFD74) | 0x0300)
 
 
 @cocotb.test()
@@ -464,4 +465,101 @@ async def test_gcp_preload_unaligned_vyper_sprites(dut):
         bitstream_copy_oracle(ref, fields)
         await run_gcp_blit(dut, mem)
         assert mem == ref, f"Bit-by-bit mismatch on Vyper/preload case {idx}: {fields}"
+
+
+@cocotb.test()
+async def test_gcp_collision_and_interrupt(dut):
+    """Verify hardware collision detection (1/2/4 bpp, transparency, wmask, kmask, all-except)
+    and GCP interrupt (global_mode[1], collision IRQ, irq_clr)."""
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
+    await reset_gcp(dut)
+
+    async def clear_irq():
+        dut.irq_clr.value = 1
+        await RisingEdge(dut.clk)
+        dut.irq_clr.value = 0
+        await RisingEdge(dut.clk)
+        assert int(dut.gcp_irq.value) == 0
+
+    def run_case_mem(src_word: int, dst_word: int, gmode: int, mode: int, kmask: int, wmask: int = 0xFFFF):
+        mem = bytearray(0xC0000)
+        write_word(mem, 0x01000, sw16(src_word))
+        write_word(mem, 0xB8000, sw16(dst_word))
+        setup_packet(mem, gmode, 0x0050, 0x0000, {
+            "mode": mode,
+            "src_seg": 0x0100, "src_adr": 0x0000, "src_sft": 15,
+            "dst_seg": 0xB800, "dst_adr": 0x0000, "dst_sft": 15,
+            "width": 16, "height": 1, "sy": 2, "dy": 2,
+            "rmask": 0xFFFF, "wmask": wmask, "kmask": kmask,
+        })
+        return mem
+
+    # 1) 4 bpp hit vs miss (mode[12:11]=2 -> 0x1000, detect mode[7]=0x0080)
+    #    kmask=0x0F05 -> mask=0xF, val=0x5; compared against OLD destination before write!
+    m = run_case_mem(0xAAAA, 0x0050, 0x0005, 0x1080, 0x0F05)
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0700
+    assert int(dut.gcp_irq.value) == 1
+    await clear_irq()
+
+    m = run_case_mem(0x5555, 0x0030, 0x0005, 0x1080, 0x0F05)  # src has 5, dst has 3 -> MUST miss!
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+    assert int(dut.gcp_irq.value) == 0
+
+    # 2) Transparent pixel (mode[6]=0x0040) skips collision on matching dst pixel
+    m = run_case_mem(0xA000, 0x0500, 0x0005, 0x10C0, 0x0F05)  # nibble 1 src=0 (transp), dst=5
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+    assert int(dut.gcp_irq.value) == 0
+
+    # 3) wmask skips collision on masked-out pixel
+    m = run_case_mem(0xAAAA, 0x0500, 0x0005, 0x1080, 0x0F05, wmask=0xF0FF)
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+    assert int(dut.gcp_irq.value) == 0
+
+    # 4) kmask don't-care mask (mask=0x03, val=0x01 matches 0x5 and 0x9, misses 0x2)
+    m = run_case_mem(0x1111, 0x0090, 0x0005, 0x1080, 0x0301)
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0700
+    await clear_irq()
+    m = run_case_mem(0x1111, 0x2222, 0x0005, 0x1080, 0x0301)
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+
+    # 5) mode[10] (0x0400) all-except mode inverts per-pixel match
+    m = run_case_mem(0xFFFF, 0x5555, 0x0005, 0x1480, 0x0F05)  # all dst match 5 -> all-except MISS
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+    m = run_case_mem(0xFFFF, 0x5545, 0x0005, 0x1480, 0x0F05)  # one nibble != 5 -> all-except HIT
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0700
+    await clear_irq()
+
+    # 6) 2 bpp (0x0880) and 1 bpp (0x0080) hit/miss checks
+    m = run_case_mem(0xFFFF, 0x0002, 0x0005, 0x0880, 0x0302)  # 2 bpp hit
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0700
+    await clear_irq()
+    m = run_case_mem(0xFFFF, 0x0000, 0x0005, 0x0880, 0x0302)  # 2 bpp miss
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+
+    m = run_case_mem(0x0001, 0x0001, 0x0005, 0x00C0, 0x0101)  # 1 bpp transp hit
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0700
+    await clear_irq()
+    m = run_case_mem(0x0001, 0xFFFE, 0x0005, 0x00C0, 0x0101)  # 1 bpp transp miss
+    await run_gcp_blit(dut, m)
+    assert read_word(m, 0xBFD74) == 0x0300
+
+    # 7) global_mode bit 1 (0x0007 and 0x0103) raises gcp_irq even without collision
+    for gm in (0x0007, 0x0103):
+        m = run_case_mem(0x1234, 0x0000, gm, 0x1000, 0x0000)
+        await run_gcp_blit(dut, m)
+        assert read_word(m, 0xBFD74) == 0x0300
+        assert int(dut.gcp_irq.value) == 1, f"Expected gcp_irq=1 for gmode=0x{gm:04X}"
+        await clear_irq()
+
 

@@ -44,6 +44,8 @@ async def reset_and_load(dut, rom_bytes: dict[int, int]):
     dut.ce_12m.value = 0
     dut.stereo_en.value = 1
     dut.module_id_mode.value = 1
+    dut.beeper_on.value = 0
+    dut.beeper_hz.value = 2400
     dut.rom_wr.value = 0
     dut.rom_addr.value = 0
     dut.rom_wdata.value = 0
@@ -376,3 +378,54 @@ async def test_sound_real_firmware_bios_pc_speaker_pitch(dut):
     assert 965.0 <= freq <= 1005.0, (
         f"Expected ~985 Hz for a 1000 Hz BIOS beep with a 12 MHz sound MCU, got {freq:.1f} Hz"
     )
+
+
+@cocotb.test()
+async def test_sound_onboard_beeper_p2_5(dut):
+    """Verify post-LPF P2[5] beeper square wave (~2400 Hz, +/-4096), mute (beeper_hz=0), and saturation."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+    await reset_and_load(dut, {0: 0x04, 1: 0x00})  # Idle sound MCU
+    dut.stereo_en.value = 1
+
+    # Silent when beeper_on=0
+    await ClockCycles(dut.clk, 256)
+    assert to_s16(int(dut.audio_l.value)) == 0
+    assert to_s16(int(dut.audio_r.value)) == 0
+
+    # Enable beeper at 2400 Hz -> measure over 10 ms (120,000 ce_12m clks) -> expect ~24 full cycles
+    dut.beeper_on.value = 1
+    dut.beeper_hz.value = 2400
+    await ClockCycles(dut.clk, 2)
+    rising_edges = 0
+    prev_pos = False
+    for _ in range(120000):
+        await RisingEdge(dut.clk)
+        al = to_s16(int(dut.audio_l.value))
+        ar = to_s16(int(dut.audio_r.value))
+        assert al == ar and abs(al) == 4096, f"Unexpected beeper sample: L={al}, R={ar}"
+        cur_pos = al > 0
+        if cur_pos and not prev_pos:
+            rising_edges += 1
+        prev_pos = cur_pos
+    assert 23 <= rising_edges <= 25, f"Expected ~24 cycles in 10 ms (2400 Hz), got {rising_edges}"
+
+    # Mute via beeper_hz=0 -> immediate silence
+    dut.beeper_hz.value = 0
+    await ClockCycles(dut.clk, 4)
+    assert to_s16(int(dut.audio_l.value)) == 0
+    assert to_s16(int(dut.audio_r.value)) == 0
+
+    # Saturation check: loud +32385 DAC mixed with +4096 beeper must clamp to +32767
+    loud_code = [0x23, 0xFF, 0x39, 0x23, 0xFF, 0x3A, 0x04, 0x06]  # +127 * 255 = +32385
+    await reset_and_load(dut, {i: b for i, b in enumerate(loud_code)})
+    dut.stereo_en.value = 0
+    dut.beeper_on.value = 1
+    dut.beeper_hz.value = 2400
+    await ClockCycles(dut.clk, 6400)
+    saw_clamped = False
+    for _ in range(6000):
+        await RisingEdge(dut.clk)
+        if to_s16(int(dut.audio_l.value)) == 32767:
+            saw_clamped = True
+            break
+    assert saw_clamped, "Expected post-LPF beeper + DAC mix to saturate cleanly at +32767"

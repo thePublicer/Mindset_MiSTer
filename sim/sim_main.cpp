@@ -14,6 +14,8 @@
 //    --composite               Apply NTSC composite artifact/gamma preview filter
 //    --ntsc-hue <deg>          NTSC chroma hue offset in degrees (default: 0)
 //    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV file
+//    --beeper-hz <Hz>          On-board P2.5 buzzer pitch (default: 2400, 0=mute)
+//    --mouse-port <a|b>        Select Mindset mouse port (default: b, Joy on a)
 //    --trace <out.vcd>         Write VCD waveform trace
 //    --log-io                  Print I/O port writes/reads to stdout
 //    --log-snd                 Print Sound i8042 MCU (0x82A0/0x8080) I/O traffic
@@ -100,6 +102,23 @@ bool read_file(const std::string &path, std::vector<uint8_t> &out) {
         return false;
     }
     return true;
+}
+
+bool read_concat_files(const std::string &csv, std::vector<uint8_t> &out) {
+    out.clear();
+    size_t start = 0;
+    while (start <= csv.size()) {
+        size_t comma = csv.find(',', start);
+        std::string part = (comma == std::string::npos) ? csv.substr(start) : csv.substr(start, comma - start);
+        if (!part.empty()) {
+            std::vector<uint8_t> tmp;
+            if (!read_file(part, tmp)) return false;
+            out.insert(out.end(), tmp.begin(), tmp.end());
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return !out.empty();
 }
 
 const char *describe_floppy_geom(size_t sz) {
@@ -459,6 +478,8 @@ int main(int argc, char **argv) {
     bool boot_to_setup = false;
     uint8_t ram_cfg = 0;  // 0=Auto by BIOS, 1=256 KB, 2=512 KB
     uint8_t vram_cfg = 0; // 0=Auto by BIOS, 1=32 KB, 2=128 KB
+    bool mouse_port_a = false;
+    int beeper_hz = 2400;
     std::string screenshot_path;
     std::string record_path;
     std::string wav_path;
@@ -608,6 +629,19 @@ int main(int argc, char **argv) {
             stereo_en = true;
         } else if (arg == "--no-stereo") {
             stereo_en = false;
+        } else if (arg == "--mouse-port") {
+            if (!take_val(val)) return 1;
+            if (val == "a" || val == "A") {
+                mouse_port_a = true;
+            } else if (val == "b" || val == "B") {
+                mouse_port_a = false;
+            } else {
+                std::cerr << "Error: invalid --mouse-port value (use 'a' or 'b'): " << val << "\n";
+                return 1;
+            }
+        } else if (arg == "--beeper-hz") {
+            if (!take_val(val)) return 1;
+            beeper_hz = std::max(0, std::min(20000, std::atoi(val.c_str())));
         } else if (arg == "--rs232") {
             rs232_en = true;
             no_rs232_explicit = false;
@@ -688,10 +722,11 @@ int main(int argc, char **argv) {
                       << "                    [--nvram <sys.nvram>] [--setup | --sys-config] [--power-fail]\n"
                       << "                    [--floppy-a <img.dsk> [--floppy-a-ro]] [--floppy-b <img.dsk> [--floppy-b-ro]]\n"
                       << "                    [--hd <disk.hdv> [--hd-ro]] [--sasi | --no-sasi]\n"
-                      << "                    [--cart1 <rom.bin> | --cart1-lo <lo> --cart1-hi <hi>] [--cart1-nvram | --cart1-nvram-file <f>]\n"
-                      << "                    [--cart2 <rom.bin> | --cart2-lo <lo> --cart2-hi <hi>] [--cart2-nvram | --cart2-nvram-file <f>]\n"
+                      << "                    [--cart1 <rom.bin> | --cart1-lo <lo[,lo2]> --cart1-hi <hi[,hi2]>] [--cart1-nvram | --cart1-nvram-file <f>]\n"
+                      << "                    [--cart2 <rom.bin> | --cart2-lo <lo[,lo2]> --cart2-hi <hi[,hi2]>] [--cart2-nvram | --cart2-nvram-file <f>]\n"
                       << "                    [--rs232 | --rs232-loopback | --rs232-tcp <port> [--rs232-baud <Hz>] | --no-rs232]\n"
-                      << "                    [--stereo | --no-stereo] [--composite [--ntsc-hue <deg>]]\n"
+                      << "                    [--stereo | --no-stereo] [--beeper-hz <Hz>] [--mouse-port <a|b>]\n"
+                      << "                    [--composite [--ntsc-hue <deg>]]\n"
                       << "                    [--gui [--scale <N>] [--no-audio] [--audio-rate <Hz>] [--mouse-grab] [--no-imgui]]\n"
                       << "                    [--cycles <N>] [--frames <N>] [--stop-on-hlt]\n"
                       << "                    [--screenshot <out.png>] [--record <out.avi|mp4>] [--wav <out.wav>] [--trace <out.vcd>]\n"
@@ -794,12 +829,12 @@ int main(int argc, char **argv) {
                     eff_ram_kb, eff_vram_kb);
     }
     for (int c = 0; c < 2; ++c) {
-        const size_t slot_max = (c == 0) ? 65536ULL : 32768ULL;
+        const size_t pure_nv_max = (c == 0) ? 65536ULL : 32768ULL;
         if (!cart_path[c].empty()) {
             if (!read_file(cart_path[c], cart_data[c])) return 1;
         } else if (!cart_lo_path[c].empty() && !cart_hi_path[c].empty()) {
             std::vector<uint8_t> lo, hi;
-            if (!read_file(cart_lo_path[c], lo) || !read_file(cart_hi_path[c], hi)) return 1;
+            if (!read_concat_files(cart_lo_path[c], lo) || !read_concat_files(cart_hi_path[c], hi)) return 1;
             size_t n = std::min(lo.size(), hi.size());
             cart_data[c].resize(n * 2);
             for (size_t i = 0; i < n; ++i) {
@@ -809,6 +844,11 @@ int main(int argc, char **argv) {
         }
         if (!cart_data[c].empty()) {
             const size_t orig_sz = cart_data[c].size();
+            if (orig_sz > 131072ULL) {
+                std::cerr << "Error: Cart " << (c + 1) << " ROM is " << orig_sz
+                          << " bytes; maximum slot size is 131072 bytes (128 KB).\n";
+                return 1;
+            }
             bool valid_hdr = (orig_sz >= 8 && cart_data[c][0] == 0x41 && cart_data[c][1] == 0x44);
             bool swapped_hdr = (orig_sz >= 8 && cart_data[c][0] == 0x44 && cart_data[c][1] == 0x41);
             bool concat_hdr = (!valid_hdr && orig_sz >= 8192 && (orig_sz & 1U) == 0 &&
@@ -816,13 +856,21 @@ int main(int argc, char **argv) {
             uint16_t flags = (orig_sz >= 4)
                 ? static_cast<uint16_t>(cart_data[c][2] | (cart_data[c][3] << 8))
                 : 0;
-            if (cart_data[c].size() < slot_max) {
-                cart_data[c].resize(slot_max, 0xFF);
+            size_t pad_sz = (orig_sz > 65536ULL) ? 131072ULL
+                          : ((c == 1 && orig_sz <= 32768ULL) ? 32768ULL : 65536ULL);
+            if (cart_data[c].size() < pad_sz) {
+                cart_data[c].resize(pad_sz, 0xFF);
             }
+            const bool has_upper_rom = (pad_sz > 65536ULL);
             std::printf("Loaded Cart %d (%s): %zu bytes%s%s\n",
                         c + 1, (c == 0) ? "0x80000" : "0xC0000", orig_sz,
-                        cart_nvram_en[c] ? " + 4 KB NVRAM" : "",
+                        (cart_nvram_en[c] && !has_upper_rom) ? " + 4 KB NVRAM" : "",
                         valid_hdr ? ((flags & 0x0010U) ? " (Mindset ROM \"AD\", bootable)" : " (Mindset ROM \"AD\")") : "");
+            if (cart_nvram_en[c] && has_upper_rom) {
+                std::fprintf(stderr,
+                             "Note: Cart %d ROM exceeds 64 KB (%zu bytes); upper 64 KB ROM overrides 4 KB hybrid NVRAM.\n",
+                             c + 1, orig_sz);
+            }
             if (swapped_hdr) {
                 std::fprintf(stderr,
                              "Warning: Cart %d starts with \"DA\" (0x44 0x41) instead of Mindset magic \"AD\" (0x41 0x44) -- "
@@ -836,10 +884,10 @@ int main(int argc, char **argv) {
             }
         } else if (cart_nvram_en[c]) {
             std::printf("Enabled Cart %d (%s): %zu KB NVRAM\n",
-                        c + 1, (c == 0) ? "0x80000" : "0xC0000", slot_max / static_cast<size_t>(1024));
+                        c + 1, (c == 0) ? "0x80000" : "0xC0000", pure_nv_max / static_cast<size_t>(1024));
         }
         if (!cart_nvram_path[c].empty()) {
-            const size_t nv_max = cart_data[c].empty() ? slot_max : static_cast<size_t>(4096);
+            const size_t nv_max = cart_data[c].empty() ? pure_nv_max : static_cast<size_t>(4096);
             std::ifstream cnv(cart_nvram_path[c], std::ios::binary | std::ios::ate);
             if (cnv) {
                 std::streamsize sz = cnv.tellg();
@@ -980,7 +1028,9 @@ int main(int argc, char **argv) {
     top.ps2_key = 0;
     top.ps2_mouse = 0;
     top.joystick_0 = 0;
+    top.mouse_port_a = mouse_port_a ? 1 : 0;
     top.stereo_en = stereo_en ? 1 : 0;
+    top.beeper_hz = static_cast<uint16_t>(beeper_hz);
     top.rs232_en = rs232_en ? 1 : 0;
     top.sasi_en = sasi_en ? 1 : 0;
     top.cart_nvram_en = (cart_nvram_en[0] ? 1 : 0) | (cart_nvram_en[1] ? 2 : 0);
@@ -1069,9 +1119,9 @@ int main(int argc, char **argv) {
             if (cart_data[c].empty()) {
                 // Pure NVRAM (64 KB Cart 1 / 32 KB Cart 2) via indices 7 / 8
                 load_rom_at(static_cast<uint8_t>(7 + c), 0U, cart_nvram_data[c]);
-            } else {
-                // Hybrid 4 KB NVRAM at +0x10000 on indices 4 / 5
-                load_rom_at(static_cast<uint8_t>(4 + c), 0x10000U, cart_nvram_data[c]);
+            } else if (cart_data[c].size() <= 65536ULL) {
+                // Hybrid 4 KB NVRAM via indices 9 / 10
+                load_rom(static_cast<uint8_t>(9 + c), cart_nvram_data[c]);
             }
         }
     }
@@ -1223,6 +1273,9 @@ int main(int argc, char **argv) {
         ui.audio_available = sdl.has_audio();
         ui.audio_rate      = sdl.audio_rate();
         ui.audio_muted     = sdl.audio_muted;
+        ui.beeper_hz       = beeper_hz;
+        ui.beeper_enabled  = (beeper_hz > 0);
+        ui.mouse_port_a    = mouse_port_a;
         ui.fullscreen      = sdl.is_fullscreen();
         ui.recording       = video_rec.is_recording();
         ui.recorded_frames = video_rec.recorded_frames();
@@ -1243,6 +1296,18 @@ int main(int argc, char **argv) {
 
         sim_paused      = ui.paused;
         sdl.audio_muted = ui.audio_muted;
+        if (ui.beeper_changed) {
+            ui.beeper_changed = false;
+            beeper_hz = ui.beeper_enabled ? 2400 : 0;
+            top.beeper_hz = static_cast<uint16_t>(beeper_hz);
+            std::printf("On-board beeper: %s\n", beeper_hz > 0 ? "2400 Hz" : "Muted");
+        }
+        if (ui.mouse_port_changed) {
+            ui.mouse_port_changed = false;
+            mouse_port_a = ui.mouse_port_a;
+            top.mouse_port_a = mouse_port_a ? 1 : 0;
+            std::printf("Mouse port: %s\n", mouse_port_a ? "Port A (Joystick on B)" : "Port B (Joystick on A)");
+        }
         if (ui.composite_changed) {
             ui.composite_changed = false;
             composite_mode = ui.composite_mode;
@@ -1713,6 +1778,7 @@ int main(int argc, char **argv) {
         top.cart_nv_rd_en = 1;
         for (int c = 0; c < 2; ++c) {
             if (cart_nvram_path[c].empty()) continue;
+            if (cart_data[c].size() > 65536ULL) continue;
             const bool is_hybrid = !cart_data[c].empty();
             const size_t nv_sz = is_hybrid ? 4096ULL : ((c == 0) ? 65536ULL : 32768ULL);
             const uint8_t sel = static_cast<uint8_t>((c * 2) + (is_hybrid ? 1 : 0));

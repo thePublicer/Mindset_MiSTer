@@ -1543,3 +1543,98 @@ def test_video_record_avi_with_audio(tmp_path):
         b, g, r = last_bgr[idx], last_bgr[idx + 1], last_bgr[idx + 2]
         assert (r, g, b) == img.getpixel((x, y)), f"Pixel mismatch at ({x},{y})"
 
+
+def test_cart_128k_multi_eprom_and_cli_options(tmp_path):
+    """Verify full 128 KB Cart 1 (flat) and Cart 2 (comma-separated multi-EPROM LO/HI, Video Titler style),
+    read-only upper 64 KB protection even with --cart2-nvram, and --mouse-port/--beeper-hz CLI flags."""
+    bios_path = tmp_path / "cart128_bios.bin"
+    c1_path = tmp_path / "cart1_128k.bin"
+    c2_lo0 = tmp_path / "c2_lo0.bin"
+    c2_lo1 = tmp_path / "c2_lo1.bin"
+    c2_hi0 = tmp_path / "c2_hi0.bin"
+    c2_hi1 = tmp_path / "c2_hi1.bin"
+
+    # Cart 1: 128 KB flat ROM with distinct signatures at 0x80000, 0x88000, 0x90000, 0x9FFE0
+    c1 = bytearray(0x20000)
+    struct.pack_into("<H", c1, 0x00000, 0x4441)  # "AD"
+    struct.pack_into("<H", c1, 0x08000, 0x1180)
+    struct.pack_into("<H", c1, 0x10000, 0x1190)
+    struct.pack_into("<H", c1, 0x1FFE0, 0x119F)
+    c1_path.write_bytes(c1)
+
+    # Cart 2: 4 x 32 KB EPROMs (Video Titler layout: --cart2-lo lo0,lo1 --cart2-hi hi0,hi1)
+    c2 = bytearray(0x20000)
+    struct.pack_into("<H", c2, 0x00000, 0x4441)  # "AD"
+    struct.pack_into("<H", c2, 0x08000, 0x22C8)
+    struct.pack_into("<H", c2, 0x10000, 0x22D0)
+    struct.pack_into("<H", c2, 0x1FFE0, 0x22DF)
+    lo_all = bytes(c2[0::2])
+    hi_all = bytes(c2[1::2])
+    c2_lo0.write_bytes(lo_all[:0x8000])
+    c2_lo1.write_bytes(lo_all[0x8000:])
+    c2_hi0.write_bytes(hi_all[:0x8000])
+    c2_hi1.write_bytes(hi_all[0x8000:])
+
+    # 32 KB BIOS reading all 8 markers + attempting a write to 0xD000:0000 (must remain 0x22D0)
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+    for seg, off, port in (
+        (0x8000, 0x0000, 0x9000),
+        (0x8800, 0x0000, 0x9002),
+        (0x9000, 0x0000, 0x9004),
+        (0x9FF0, 0x00E0, 0x9006),
+        (0xC000, 0x0000, 0x9008),
+        (0xC800, 0x0000, 0x900A),
+        (0xD000, 0x0000, 0x900C),
+        (0xDFF0, 0x00E0, 0x900E),
+    ):
+        code.extend(bytes([0xB8]) + struct.pack("<H", seg) + bytes([0x8E, 0xC0]))
+        code.extend(bytes([0x26, 0xA1]) + struct.pack("<H", off))
+        code.extend(bytes([0xBA]) + struct.pack("<H", port) + bytes([0xEF]))
+
+    # Attempt write 0xDEAD to 0xD000:0000 and read back -> out 0x9010
+    code.extend(bytes([
+        0xB8, 0x00, 0xD0, 0x8E, 0xC0,
+        0x26, 0xC7, 0x06, 0x00, 0x00, 0xAD, 0xDE,
+        0x26, 0xA1, 0x00, 0x00,
+        0xBA, 0x10, 0x90, 0xEF,
+        0xF4,
+    ]))
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path.write_bytes(rom)
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--cart1", str(c1_path),
+            "--cart2-lo", f"{c2_lo0},{c2_lo1}",
+            "--cart2-hi", f"{c2_hi0},{c2_hi1}",
+            "--cart2-nvram",
+            "--mouse-port", "a",
+            "--beeper-hz", "2400",
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "500000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "upper 64 KB ROM overrides 4 KB hybrid NVRAM" in res.stderr, res.stderr
+    for exp in (
+        "IO WR [9000] = 4441",
+        "IO WR [9002] = 1180",
+        "IO WR [9004] = 1190",
+        "IO WR [9006] = 119F",
+        "IO WR [9008] = 4441",
+        "IO WR [900A] = 22C8",
+        "IO WR [900C] = 22D0",
+        "IO WR [900E] = 22DF",
+        "IO WR [9010] = 22D0",
+    ):
+        assert exp in res.stdout, res.stdout
+
+

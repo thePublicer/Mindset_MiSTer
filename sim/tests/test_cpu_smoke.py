@@ -29,7 +29,9 @@ async def load_rom_and_boot(
     dut.ps2_key.value = 0
     dut.ps2_mouse.value = 0
     dut.joystick_0.value = 0
+    dut.mouse_port_a.value = 0
     dut.stereo_en.value = 1
+    dut.beeper_hz.value = 2400
     dut.rs232_en.value = 1
     dut.sasi_en.value = 1
     dut.cart_nvram_en.value = cart_nvram_en
@@ -1369,3 +1371,160 @@ async def test_mindset2_64k_bios_512k_ram_128k_vram(dut):
     for port, exp in exp2.items():
         got = w2.get(port)
         assert got == exp, f"M1001 override port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
+
+
+@cocotb.test()
+async def test_gcp_irq_p17_and_beeper_p25_integration(dut):
+    """End-to-end mindset_top check:
+    1. GCP blit with global_mode=0x0007 raises INT3 and pulls System MCU P1[7] low;
+       CPU writes 0x8340 (-RHB IRST) to clear it and System MCU sees P1[7] high again.
+    2. System MCU pulling P2[5] low drives +/-4096 beeper audio on L/R; raising it silences output.
+    """
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    # System i8042 test ROM:
+    #   Wait for host command via DBB:
+    #     cmd 0x00: read P1 (IN A, P1 -> 0x09) and return via OUT DBB, A
+    #     cmd 0x01: pull P2.5 LOW  (ANL P2, #0xDF -> 0x9A 0xDF), return 0xAA
+    #     cmd 0x02: pull P2.5 HIGH (ORL P2, #0x20 -> 0x8A 0x20), return 0x55
+    sys_rom = bytearray(2048)
+    sys_code = bytes([
+        0xD6, 0x00,        # 00: JNIBF 0x00
+        0x22,              # 02: IN A, DBB
+        0xC6, 0x0F,        # 03: JZ 0x0F   (cmd 0x00: return P1)
+        0xD3, 0x01,        # 05: XRL A, #1
+        0xC6, 0x12,        # 07: JZ 0x12   (cmd 0x01: P2.5 low)
+        0x8A, 0x20,        # 09: ORL P2, #0x20 (cmd 0x02: P2.5 high)
+        0x23, 0x55,        # 0B: MOV A, #0x55
+        0x04, 0x16,        # 0D: JMP 0x16
+        0x09,              # 0F: IN A, P1
+        0x04, 0x16,        # 10: JMP 0x16
+        0x9A, 0xDF,        # 12: ANL P2, #0xDF (P2.5 low -> beeper ON)
+        0x23, 0xAA,        # 14: MOV A, #0xAA
+        0x02,              # 16: OUT DBB, A
+        0x04, 0x00,        # 17: JMP 0x00
+    ])
+    sys_rom[0:len(sys_code)] = sys_code
+
+    # Silent sound MCU ROM
+    snd_rom = bytearray(2048)
+    snd_rom[0:2] = bytes([0x04, 0x00])
+
+    # Build 32 KB BIOS ROM at 0xF8000 (CS=0xF800)
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+    isr_off = 0x0400
+
+    def out16(port: int, val: int):
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB8]) + struct.pack("<H", val))
+        code.extend(bytes([0xEF]))
+
+    def sys_cmd(cmd: int):
+        w_ibf = len(code)
+        code.extend(bytes([0xBA, 0x82, 0x82, 0xEC, 0xA8, 0x02, 0x75, (w_ibf - (len(code) + 8)) & 0xFF]))
+        code.extend(bytes([0xB0, cmd, 0xEE]))
+        w_obf = len(code)
+        code.extend(bytes([0xEC, 0xA8, 0x01, 0x74, (w_obf - (len(code) + 5)) & 0xFF]))
+        code.extend(bytes([0xBA, 0x80, 0x82, 0xEC]))  # AL = reply
+
+    # Setup DS=0, ES=0xB800, SS=0, SP=0x1000
+    code.extend(bytes([
+        0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x10,
+        0xB8, 0x00, 0xB8, 0x8E, 0xC0,
+    ]))
+    # Install INT3 vector (0x0F * 4 = 0x003C) -> F800:isr_off
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x003C, isr_off))
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x003E, 0xF800))
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0x0000))  # INT3 count flag
+
+    # Unmask INT3 on 80186 PCB (INT3CON 0xFF3E = 0x0007, IMASK 0xFF28 bit 7 cleared)
+    out16(0xFF3E, 0x0007)
+    out16(0xFF28, 0xFF7F)
+    code.append(0xFB)  # sti
+
+    # Query P1 before GCP IRQ -> expect bit 7 == 1 (0xFF) -> out 0x9000
+    sys_cmd(0x00)
+    code.extend(bytes([0x32, 0xE4, 0xBA, 0x00, 0x90, 0xEF]))
+
+    # Trigger GCP 1-word pattern fill with global_mode = 0x0007 (big-endian mailbox/packet)
+    code.extend(bytes([
+        0xC7, 0x06, 0x00, 0x02, 0x02, 0x00,        # pkt[0] mode = 0x0200
+        0xC7, 0x06, 0x02, 0x02, 0x00, 0x00,        # pkt[1] src_adr = 0x0000
+        0xC7, 0x06, 0x0A, 0x02, 0x00, 0x02,        # pkt[5] width = 2
+        0xC7, 0x06, 0x16, 0x02, 0xB8, 0x00,        # pkt[11] dst_seg = 0xB800
+        0x26, 0xC7, 0x06, 0x74, 0x7D, 0x00, 0x00,  # [BFD74] = 0
+        0x26, 0xC7, 0x06, 0x76, 0x7D, 0x00, 0x07,  # [BFD76] gmode = 0x0007
+        0x26, 0xC7, 0x06, 0x78, 0x7D, 0x02, 0x00,  # [BFD78] pkt_adr = 0x0200
+        0x26, 0xC7, 0x06, 0x7A, 0x7D, 0x00, 0x00,  # [BFD7A] pkt_seg = 0x0000
+    ]))
+    # Trigger GCP -> wait for INT3 ISR (which reads P1 via syscpu, outputs to 0x9002, clears 0x8340, re-reads P1 -> 0x9004)
+    out16(0x8300, 0x0001)
+    w_irq = len(code)
+    code.extend(bytes([0xA1, 0x00, 0x03, 0x09, 0xC0, 0x74, (w_irq - (len(code) + 7)) & 0xFF]))
+    code.append(0xFA)  # cli
+
+    # Query P1 after ISR cleared 0x8340 -> expect 0xFF -> out 0x9004
+    sys_cmd(0x00)
+    code.extend(bytes([0x32, 0xE4, 0xBA, 0x04, 0x90, 0xEF]))
+
+    # Turn P2.5 beeper ON -> wait long enough to sample non-zero audio -> out 0x9006
+    sys_cmd(0x01)
+    code.extend(bytes([0xBA, 0x06, 0x90, 0xB8, 0x01, 0x00, 0xEF]))
+    code.extend(bytes([0xB9, 0xFA, 0x00, 0xE2, 0xFE]))  # delay loop
+    # Turn P2.5 beeper OFF -> out 0x9008
+    sys_cmd(0x02)
+    code.extend(bytes([0xBA, 0x08, 0x90, 0xB8, 0x01, 0x00, 0xEF]))
+    code.append(0xF4)  # hlt
+
+    # INT3 ISR at 0x0400: read syscpu P1 (while gcp_irq is still asserted!) -> out 0x9002, clear 0x8340, set [0x0300]=1, EOI
+    isr = bytearray([0x50, 0x52])
+    # Wait IBF=0, send 0x00, wait OBF=1, read 0x8280
+    w1 = len(isr)
+    isr.extend(bytes([0xBA, 0x82, 0x82, 0xEC, 0xA8, 0x02, 0x75, (w1 - (len(isr) + 8)) & 0xFF]))
+    isr.extend(bytes([0xB0, 0x00, 0xEE]))
+    w2 = len(isr)
+    isr.extend(bytes([0xEC, 0xA8, 0x01, 0x74, (w2 - (len(isr) + 5)) & 0xFF]))
+    isr.extend(bytes([0xBA, 0x80, 0x82, 0xEC, 0x32, 0xE4, 0xBA, 0x02, 0x90, 0xEF]))
+    isr.extend(bytes([0xBA, 0x40, 0x83, 0xB8, 0x00, 0x00, 0xEF]))  # out 0x8340, 0 (clear gcp_irq)
+    isr.extend(bytes([0xC7, 0x06, 0x00, 0x03, 0x01, 0x00]))        # [0x0300] = 1
+    isr.extend(bytes([0xBA, 0x22, 0xFF, 0xB8, 0x0F, 0x00, 0xEF]))  # EOI INT3 (0x0F)
+    isr.extend(bytes([0x5A, 0x58, 0xCF]))                          # pop dx, pop ax, iret
+
+    rom[0:len(code)] = code
+    rom[isr_off:isr_off + len(isr)] = isr
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+
+    await load_rom_and_boot(dut, bytes(rom), [range(0, 0x0600), range(0x7FF0, 0x7FF5)], sys_rom=bytes(sys_rom), snd_rom=bytes(snd_rom))
+
+    io_writes = {}
+    saw_beeper_audio = False
+    beeper_active = False
+    for _ in range(40000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            addr = int(dut.dbg_last_io_addr.value)
+            val = int(dut.dbg_last_io_data.value)
+            io_writes[addr] = val
+            if addr == 0x9006:
+                beeper_active = True
+            elif addr == 0x9008:
+                beeper_active = False
+        if beeper_active:
+            al = int(dut.audio_l.value)
+            al_s = al - 0x10000 if al & 0x8000 else al
+            if abs(al_s) == 4096:
+                saw_beeper_audio = True
+        if int(dut.dbg_cpu_halted.value):
+            break
+
+    assert int(dut.dbg_cpu_halted.value) == 1, f"Did not halt; io_writes={io_writes}"
+    assert io_writes.get(0x9000) == 0xFF, f"Expected P1=0xFF before GCP IRQ, got {io_writes.get(0x9000)}"
+    assert io_writes.get(0x9002) == 0x7F, f"Expected P1=0x7F (P1.7=0) during GCP IRQ, got {io_writes.get(0x9002)}"
+    assert io_writes.get(0x9004) == 0xFF, f"Expected P1=0xFF after 0x8340 clear, got {io_writes.get(0x9004)}"
+    assert saw_beeper_audio, "Expected +/-4096 beeper audio when System MCU pulled P2[5] low"
+    # After P2[5] returned high, audio must be silent
+    for _ in range(300):
+        await RisingEdge(dut.clk_sys)
+    assert int(dut.audio_l.value) == 0 and int(dut.audio_r.value) == 0
+

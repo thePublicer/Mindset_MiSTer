@@ -2,9 +2,12 @@
 //  1984 / 1986 Mindset Personal Computer - MiSTer FPGA Core
 //  DE10-Nano HPS DDR3 System RAM Adapter (64-bit Avalon-MM to 16-bit Bus)
 //
-//  Maps 512 KB Mindset System RAM (0x00000 - 0x7FFFF) to physical DDR3
-//  0x3000_0000 - 0x3007_FFFF via MiSTer's sysmem_lite.ram1 (DDRAM_*),
-//  saving 256 M10K BRAM blocks on Cyclone V 5CSEBA6U23I7.
+//  Maps 1 MB Mindset physical space (0x00000 - 0xFFFFF) to physical DDR3
+//  0x3000_0000 - 0x300F_FFFF via MiSTer's sysmem_lite.ram1 (DDRAM_*):
+//    - 0x00000 - 0x7FFFF : 512 KB System RAM
+//    - 0x80000 - 0x9FFFF : 128 KB Front Cart 1 ROM / pure NVRAM
+//    - 0xC0000 - 0xDFFFF : 128 KB Front Cart 2 ROM / pure NVRAM
+//  saving M10K BRAM blocks on Cyclone V 5CSEBA6U23I7.
 //
 //  Features:
 //    - Single-clock synchronous operation (DDRAM_CLK = clk_sys)
@@ -23,9 +26,9 @@ module mindset_ddram (
     input  logic        reset,       // Hard FPGA / Avalon-MM reset
     input  logic        cpu_reset,   // Soft / OSD / ioctl_download reset
 
-    // 16-bit synchronous System RAM port
+    // 16-bit synchronous RAM/Cart port
     input  logic        req,
-    input  logic [18:1] addr,        // 512 KB word address (0x00000..0x7FFFF)
+    input  logic [19:1] addr,        // 1 MB word address (0x00000..0xFFFFF)
     input  logic        wr,
     input  logic [1:0]  be,
     input  logic [15:0] wdata,
@@ -52,8 +55,8 @@ module mindset_ddram (
     } state_t;
 
     state_t      state;
-    logic [15:0] qword_addr_r;
-    logic [15:0] op_tag;
+    logic [16:0] qword_addr_r;
+    logic [16:0] op_tag;
     logic [1:0]  op_wsel;
     logic [1:0]  op_be;
     logic [15:0] op_wdata;
@@ -61,19 +64,19 @@ module mindset_ddram (
 
     // 1-line (64-bit) write-through read cache
     logic        cache_valid;
-    logic [15:0] cache_tag;
+    logic [16:0] cache_tag;
     logic [63:0] cache_data;
 
     // 1-deep pending request captured if cpu_reset deasserts while draining
     logic        pend_valid;
-    logic [18:1] pend_addr;
+    logic [19:1] pend_addr;
     logic        pend_wr;
     logic [1:0]  pend_be;
     logic [15:0] pend_wdata;
 
-    // Physical DDR3 0x3000_0000..0x3007_FFFF (qword addr 0x0600_0000..0x0600_FFFF)
+    // Physical DDR3 0x3000_0000..0x300F_FFFF (qword addr 0x0600_0000..0x0601_FFFF)
     assign DDRAM_BURSTCNT = 8'd1;
-    assign DDRAM_ADDR     = {4'b0011, 9'd0, qword_addr_r};
+    assign DDRAM_ADDR     = {4'b0011, 8'd0, qword_addr_r};
 
     function automatic logic [15:0] pick_word(
         input logic [63:0] d,
@@ -131,17 +134,17 @@ module mindset_ddram (
     always_ff @(posedge clk) begin
         if (reset) begin
             state        <= ST_IDLE;
-            qword_addr_r <= 16'd0;
-            op_tag       <= 16'd0;
+            qword_addr_r <= 17'd0;
+            op_tag       <= 17'd0;
             op_wsel      <= 2'd0;
             op_be        <= 2'd0;
             op_wdata     <= 16'h0000;
             aborted      <= 1'b0;
             cache_valid  <= 1'b0;
-            cache_tag    <= 16'd0;
+            cache_tag    <= 17'd0;
             cache_data   <= 64'd0;
             pend_valid   <= 1'b0;
-            pend_addr    <= 18'd0;
+            pend_addr    <= 19'd0;
             pend_wr      <= 1'b0;
             pend_be      <= 2'd0;
             pend_wdata   <= 16'h0000;
@@ -171,7 +174,7 @@ module mindset_ddram (
                 ST_IDLE: begin
                     aborted <= 1'b0;
                     if (!cpu_reset && (pend_valid || req)) begin
-                        logic [18:1] eff_addr;
+                        logic [19:1] eff_addr;
                         logic        eff_wr;
                         logic [1:0]  eff_be;
                         logic [15:0] eff_wdata;
@@ -189,12 +192,12 @@ module mindset_ddram (
                             eff_wdata  = wdata;
                         end
 
-                        if (!eff_wr && cache_valid && (cache_tag == eff_addr[18:3])) begin
+                        if (!eff_wr && cache_valid && (cache_tag == eff_addr[19:3])) begin
                             rdata <= pick_word(cache_data, eff_addr[2:1]);
                             ack   <= 1'b1;
                         end else if (eff_wr) begin
-                            qword_addr_r <= eff_addr[18:3];
-                            op_tag       <= eff_addr[18:3];
+                            qword_addr_r <= eff_addr[19:3];
+                            op_tag       <= eff_addr[19:3];
                             op_wsel      <= eff_addr[2:1];
                             op_be        <= eff_be;
                             op_wdata     <= eff_wdata;
@@ -203,8 +206,8 @@ module mindset_ddram (
                             DDRAM_WE     <= 1'b1;
                             state        <= ST_WR_ISSUE;
                         end else begin
-                            qword_addr_r <= eff_addr[18:3];
-                            op_tag       <= eff_addr[18:3];
+                            qword_addr_r <= eff_addr[19:3];
+                            op_tag       <= eff_addr[19:3];
                             op_wsel      <= eff_addr[2:1];
                             DDRAM_BE     <= 8'hFF;
                             DDRAM_RD     <= 1'b1;

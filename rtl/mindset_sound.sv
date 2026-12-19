@@ -11,6 +11,7 @@
 //      multiplier-free 6th-order Butterworth SVF reconstruction LPF
 //      (fc ~ 3.58 kHz, -49 dB at ~9.9 kHz TDM carrier, flat passband) +
 //      14.6 Hz AC-coupling DC blocker (removes Mode 3 sawtooth idle DC)
+//    - On-board self-oscillating buzzer on System MCU P2[5] (mixed post-LPF)
 //    - Firmware sound modes (253006-001.u16, selected by MCU RAM[0x50]):
 //        Mode 1 = bit 0: 4 sine voices        (~9.1-9.9 kHz TDM loop)
 //        Mode 2 = bit 1: sine + noise voices  (~7.6-8.2 kHz TDM loop)
@@ -32,6 +33,10 @@ module mindset_sound #(
     input  logic        stereo_en,
     // 1 = Slot 0 returns module ID (0x13), 0 = active i8042 registers
     input  logic        module_id_mode,
+
+    // On-board self-oscillating buzzer on System MCU P2[5] (active-high here: ~sys_p2_out[5])
+    input  logic        beeper_on,
+    input  logic [15:0] beeper_hz,
 
     // Shared 2 KB Sound MCU ROM loader (253006-001.u16)
     input  logic        rom_wr,
@@ -304,26 +309,59 @@ module mindset_sound #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
+    // On-board self-oscillating buzzer NCO (187.5 kHz tick rate, ~-18 dBFS square wave)
+    localparam logic [18:0] BEEPER_RATE       = 19'd187500;
+    localparam logic signed [16:0] BEEPER_AMP = 17'sd4096;
+
+    logic [18:0]        beeper_ph;
+    logic               beeper_hi;
+    logic signed [16:0] beep_sample;
+    logic [15:0]        dac_l, dac_r;
+
+    assign beep_sample = (beeper_on && (beeper_hz != 16'd0))
+                         ? (beeper_hi ? BEEPER_AMP : -BEEPER_AMP)
+                         : 17'sd0;
+    assign dac_l = LPF_EN ? sat_q19_10_to_s16(ob_ac_fp)
+                          : ob_prod[15:0];
+    assign dac_r = LPF_EN ? (stereo_en ? sat_q19_10_to_s16(st_ac_fp) : sat_q19_10_to_s16(ob_ac_fp))
+                          : (stereo_en ? st_prod[15:0] : ob_prod[15:0]);
+
+    function automatic logic [15:0] mix_sat_s16(
+        input logic [15:0]        dac_s16,
+        input logic signed [16:0] add_s17
+    );
+        logic signed [17:0] sum;
+        sum = $signed({{2{dac_s16[15]}}, dac_s16}) + $signed({add_s17[16], add_s17});
+        if (sum > 18'sd32767)
+            return 16'h7FFF;
+        else if (sum < -18'sd32768)
+            return 16'h8000;
+        else
+            return sum[15:0];
+    endfunction
+
     always_ff @(posedge clk) begin
         if (reset) begin
-            ob_acc  <= 22'sd0;
-            st_acc  <= 22'sd0;
-            ob_lp0  <= 29'sd0;
-            ob_bp0  <= 29'sd0;
-            ob_lp1  <= 29'sd0;
-            ob_bp1  <= 29'sd0;
-            ob_lp2  <= 29'sd0;
-            ob_bp2  <= 29'sd0;
-            st_lp0  <= 29'sd0;
-            st_bp0  <= 29'sd0;
-            st_lp1  <= 29'sd0;
-            st_bp1  <= 29'sd0;
-            st_lp2  <= 29'sd0;
-            st_bp2  <= 29'sd0;
-            ob_dc   <= 40'sd0;
-            st_dc   <= 40'sd0;
-            audio_l <= 16'h0000;
-            audio_r <= 16'h0000;
+            ob_acc    <= 22'sd0;
+            st_acc    <= 22'sd0;
+            ob_lp0    <= 29'sd0;
+            ob_bp0    <= 29'sd0;
+            ob_lp1    <= 29'sd0;
+            ob_bp1    <= 29'sd0;
+            ob_lp2    <= 29'sd0;
+            ob_bp2    <= 29'sd0;
+            st_lp0    <= 29'sd0;
+            st_bp0    <= 29'sd0;
+            st_lp1    <= 29'sd0;
+            st_bp1    <= 29'sd0;
+            st_lp2    <= 29'sd0;
+            st_bp2    <= 29'sd0;
+            ob_dc     <= 40'sd0;
+            st_dc     <= 40'sd0;
+            beeper_ph <= 19'd0;
+            beeper_hi <= 1'b0;
+            audio_l   <= 16'h0000;
+            audio_r   <= 16'h0000;
         end else begin
             if (ce_12m) begin
                 if (lpf_div == 6'd63) begin
@@ -361,15 +399,24 @@ module mindset_sound #(
                     st_bp2 <= 29'sd0;
                     st_dc  <= 40'sd0;
                 end
+
+                if (beeper_on && (beeper_hz != 16'd0)) begin
+                    logic [18:0] ph_next;
+                    ph_next = beeper_ph + {2'b00, beeper_hz, 1'b0};
+                    if (ph_next >= BEEPER_RATE) begin
+                        beeper_ph <= ph_next - BEEPER_RATE;
+                        beeper_hi <= ~beeper_hi;
+                    end else begin
+                        beeper_ph <= ph_next;
+                    end
+                end else begin
+                    beeper_ph <= 19'd0;
+                    beeper_hi <= 1'b0;
+                end
             end
 
-            if (LPF_EN) begin
-                audio_l <= sat_q19_10_to_s16(ob_ac_fp);
-                audio_r <= stereo_en ? sat_q19_10_to_s16(st_ac_fp) : sat_q19_10_to_s16(ob_ac_fp);
-            end else begin
-                audio_l <= ob_prod[15:0];
-                audio_r <= stereo_en ? st_prod[15:0] : ob_prod[15:0];
-            end
+            audio_l <= mix_sat_s16(dac_l, beep_sample);
+            audio_r <= mix_sat_s16(dac_r, beep_sample);
         end
     end
 
