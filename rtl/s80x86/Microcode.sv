@@ -37,6 +37,7 @@ module Microcode(input logic clk,
                  input logic int_enabled,
                  input logic zf,
                  input logic tf,
+                 input logic trap_escape,
                  output logic [15:0] microcode_immediate,
                  output logic [8:0] update_flags,
                  output logic modrm_start,
@@ -148,7 +149,9 @@ assign opcode = cur_instruction.opcode;
 always_comb begin
     case (current.immediate)
     1: microcode_immediate = 16'h0;
-    2: microcode_immediate = 16'h18;
+    // Vector address of INT 6, or of INT 7 for a trapped ESC opcode, which
+    // borrows the bad opcode microcode.
+    2: microcode_immediate = cur_instruction.opcode[7:3] == 5'b11011 ? 16'h1c : 16'h18;
     3: microcode_immediate = 16'h2;
     4: microcode_immediate = 16'h14;
     5: microcode_immediate = 16'h1;
@@ -342,6 +345,8 @@ always_comb begin
             (next_instruction_value.has_modrm ? modrm_wait_address :
              {{addr_bits-8{1'b0}}, next_instruction_value.opcode}) :
             next_instruction_address;
+    else if (trap_escape && addr[10:3] == 8'h1b) // ESC, opcodes D8-DF
+        next_addr = bad_opcode_address;
     else
         next_addr = current.next;
 end

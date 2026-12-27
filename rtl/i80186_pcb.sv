@@ -29,6 +29,7 @@ module i80186_pcb (
     // Relocation decode outputs for top-level bus router
     output logic        reloc_is_mem,   // 0 = I/O space (base = reloc_base[7:0]<<8), 1 = Mem space (base = reloc_base<<8)
     output logic [11:0] reloc_base,
+    output logic        esc_trap,       // RELREG bit 15 to the CPU
 
     // CPU interrupt interface (directly connects to s80x86 Core)
     output logic        cpu_intr,
@@ -65,6 +66,7 @@ module i80186_pcb (
 
     assign reloc_is_mem = relreg[12];
     assign reloc_base   = relreg[11:0];
+    assign esc_trap     = relreg[15];   // ET: ESC opcodes raise INT 7
 
     // =========================================================================
     // Timer Prescaler: CLKOUT / 4 = 6 MHz / 4 = 1.5 MHz
@@ -593,7 +595,8 @@ module i80186_pcb (
                 if (next_tc == 16'd0) begin
                     if (act_con[9] || (act_con[7:6] == 2'b00))
                         dma_con[dma_act_ch][1] <= 1'b0; // Stop channel
-                    if (act_con[8]) begin
+                    // 80186 HRM p. 8-2: no interrupt unless both INT and TC are set
+                    if (act_con[8] && act_con[9]) begin
                         intr_request[2 + dma_act_ch] <= 1'b1;
                     end
                 end

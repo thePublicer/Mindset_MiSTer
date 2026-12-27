@@ -30,7 +30,7 @@ MiSTer FPGA port of the **1984 Mindset M1001 & 1986 Mindset II (M1500)** Persona
 | **Front Cartridge Slots (Cart 1 & 2)** | Verified (Sim) | Up to `128 KB` Left (`0x80000–0x9FFFF`) & Right (`0xC0000–0xDFFFF`) ROM (DDR3-backed on DE10-Nano, incl. multi-EPROM cartridges like Video Titler v1.06 & Hard Disk BIOS v1.02) plus pure/4 KB hybrid NVRAM (`0x90000`/`0xD0000`) |
 | **IBM PC I/O Trap & RS-232** | Verified (Sim) | IBM PC trap (`0x0000–0x7FFF`), Slot 1 INS8250 RS-232 wired to 80186 `INT0`, plus simulator TCP (`--rs232-tcp`) & loopback (`--rs232-loopback`) bridge |
 | **Software Tested (Sim)** | Working | **M1001 v1.7** + **Hard Disk BIOS v1.02** (`C:` boot), **Mindset II v2.10** (`512 KB` RAM / `128 KB` VRAM / built-in SASI `C:` boot), **MS-DOS**, **Mindset GW-BASIC**, **Vyper**, and **Odesta Chess 7.0** |
-| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **44 `cocotb`** unit/system tests + **14 `pytest`** end-to-end tests on Linux, macOS & Windows |
+| **Automated CI Suite** | Passing | `Verilator -Wall` lint + **47 `cocotb`** unit/system tests + **14 `pytest`** end-to-end tests on Linux, macOS & Windows |
 | **DE10-Nano MiSTer Build** | Pending | Quartus Prime 17.0.2 `.rbf` compilation, timing closure, and physical MiSTer FPGA hardware testing |
 
 ## Quick Start

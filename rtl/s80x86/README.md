@@ -13,4 +13,5 @@
   - `microcode.bin` (used by Verilator simulation via `-DMICROCODE_ROM_PATH`)
   - `microcode.mif` (used by Quartus synthesis via `ram_init_file`)
 - **Local patches**:
+  - `Core.sv` and `Microcode.sv`: input `trap_escape` (`RELREG` bit 15) raises `INT 7` for `ESC` opcodes `D8`-`DF` at run time, through the bad opcode microcode. `S80X86_TRAP_ESCAPE` stays 0, so the microcode files are unchanged.
   - `alu/daa.sv` and `alu/das.sv`: separated `reg [15:0] tmp;` declaration from assignment inside `do_daa`/`do_das` for IEEE 1800 SystemVerilog compliance and Verilator 5.x compatibility.

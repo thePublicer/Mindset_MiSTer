@@ -357,6 +357,60 @@ async def test_s80x86_with_pcb_irq_timer_dma_reloc(dut):
         assert got == exp, f"Port 0x{port:04X}: got {got if got is None else hex(got)}, expected 0x{exp:04X}"
 
 
+def build_escape_trap_rom():
+    """ESC opcodes with RELREG.ET = 0 and 1. The INT 7 handler counts, reports the pushed IP on
+    port 0x9000 and returns behind the instruction."""
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray([
+        0x31, 0xC0, 0x8E, 0xD0, 0x8E, 0xD8,              # xor ax, ax; mov ss, ax; mov ds, ax
+        0xBC, 0x00, 0x10,                                # mov sp, 0x1000
+        0xC7, 0x06, 0x1C, 0x00, 0x00, 0x01,              # INT 7 -> F800:0100
+        0xC7, 0x06, 0x1E, 0x00, 0x00, 0xF8,
+        0xC7, 0x06, 0x18, 0x00, 0x40, 0x01,              # INT 6 -> F800:0140
+        0xC7, 0x06, 0x1A, 0x00, 0x00, 0xF8,
+        0x31, 0xDB,                                      # xor bx, bx (count)
+        0xD8, 0xC0,                                      # ESC, ET = 0
+        0x89, 0xD8, 0xBA, 0x10, 0x90, 0xEF,              # out 0x9010, bx
+        0xBA, 0xFE, 0xFF, 0xB8, 0xFF, 0xA0, 0xEF,        # RELREG = 0xA0FF: ET = 1
+    ])
+    code += bytes([0xBD, 0x02, 0x00])                    # mov bp, 2 (length)
+    plain = len(code)
+    code += bytes([0xDF, 0xE0])                          # ESC 7, register
+    code += bytes([0x89, 0xD8, 0xBA, 0x12, 0x90, 0xEF])  # out 0x9012, bx
+    code += bytes([0xBD, 0x05, 0x00])                    # mov bp, 5
+    prefixed = len(code)
+    code += bytes([0x26, 0xD9, 0x06, 0x00, 0x02])        # ESC 1, es:[0x0200]
+    code += bytes([0x89, 0xD8, 0xBA, 0x14, 0x90, 0xEF])  # out 0x9014, bx
+    code += bytes([0xF4])
+    rom[0:len(code)] = code
+    handler = bytes([
+        0x43, 0x58, 0x50,                                # inc bx; pop ax; push ax
+        0x89, 0xDA, 0xD1, 0xE2, 0x81, 0xC2, 0xFE, 0x8F,  # dx = 0x8FFE + 2 * bx
+        0xEF, 0x58, 0x01, 0xE8, 0x50, 0xCF,              # out dx, ax; return to ax + bp
+    ])
+    rom[0x100:0x100 + len(handler)] = handler
+    rom[0x140:0x146] = bytes([0xBA, 0x16, 0x90, 0xEF, 0xF4, 0x90])  # INT 6 must not happen
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom), plain, prefixed
+
+
+@cocotb.test()
+async def test_s80x86_escape_trap(dut):
+    """RELREG bit 15 (ET) makes ESC opcodes raise INT 7 with the address of the instruction."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+    rom, plain, prefixed = build_escape_trap_rom()
+    await load_rom_and_boot(dut, rom, [range(0, 0x150), range(0x7FF0, 0x8000)])
+    io_writes = {}
+    for _ in range(4000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            break
+    io_writes.pop(0xFFFE, None)
+    assert io_writes == {0x9010: 0, 0x9000: plain, 0x9012: 1, 0x9002: prefixed, 0x9014: 2}
+
+
 def build_mcu_integration_roms():
     """Build BIOS + System i8042 + Sound i8042 + Keyboard i8749 test ROMs."""
     # 1. Keyboard i8749 ROM: scan K06 'A', pull kbd_tx (P2[6]) LOW when pressed

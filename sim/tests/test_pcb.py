@@ -245,6 +245,17 @@ async def test_pcb_dma_mem_and_io_unaligned(dut):
     assert await pcb_read(dut, 0xC8) == 0
     await pcb_write(dut, 0x22, 0x000A)  # EOI DMA0
 
+    # --- INT without TC (0xB507): the copy is made, but there is no interrupt (HRM p. 8-2) ---
+    mem[0x0203:0x0207] = bytes(4)
+    await pcb_write(dut, 0xC0, 0x0101)
+    await pcb_write(dut, 0xC4, 0x0203)
+    await pcb_write(dut, 0xC8, 0x0002)
+    await pcb_write(dut, 0xCA, 0xB507)
+    for _ in range(100):
+        await RisingEdge(dut.clk)
+        assert not int(dut.cpu_intr.value), "DMA0 interrupt without TC"
+    assert bytes(mem[0x0203:0x0207]) == bytes([0x11, 0x22, 0x33, 0x44])
+
     # --- Test 2: DMA1 DRQ1-synchronized 8-bit IO(0x8054) -> Mem(0x0301, odd start) ---
     await pcb_write(dut, 0x36, 0x0002)  # Unmask DMA1 IRQ
     await pcb_write(dut, 0xD0, 0x8054)  # D1SRCL (IO port 0x8054, fixed)

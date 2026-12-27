@@ -247,6 +247,8 @@ module mindset_top #(
 
     assign cpu_pace_hold = CPU_6MHZ_PACING && (cpu_pace_cnt != 6'd0);
 
+    logic        esc_trap;  // RELREG bit 15: ESC opcodes raise INT 7
+
     Core cpu (
         .clk              (clk_sys),
         .reset            (cpu_reset),
@@ -254,6 +256,7 @@ module mindset_top #(
         .intr             (pcb_cpu_intr),
         .irq              (pcb_cpu_irq),
         .inta             (cpu_inta),
+        .trap_escape      (esc_trap),
         .instr_m_addr     (instr_m_addr),
         .instr_m_data_in  (instr_m_data_in),
         .instr_m_access   (instr_m_access),
@@ -343,6 +346,7 @@ module mindset_top #(
         .reg_ack           (pcb_ack),
         .reloc_is_mem      (reloc_is_mem),
         .reloc_base        (reloc_base),
+        .esc_trap          (esc_trap),
         .cpu_intr          (pcb_cpu_intr),
         .cpu_irq           (pcb_cpu_irq),
         .cpu_inta          (cpu_inta),

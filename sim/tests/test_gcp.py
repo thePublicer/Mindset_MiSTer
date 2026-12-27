@@ -563,3 +563,38 @@ async def test_gcp_collision_and_interrupt(dut):
         await clear_irq()
 
 
+@cocotb.test()
+async def test_gcp_right_to_left_overlap(dut):
+    """mode[5]: a copy to the right onto itself keeps its source. Packets as the BIOS builds
+    them: addresses of the right-hand words, shifts of the left edge. Checked dot by dot."""
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
+    await reset_gcp(dut)
+
+    rng = random.Random(0x20)
+    base = bytes(rng.randrange(256) for _ in range(48))
+    cases = [(sx, sx + shift, width)
+             for sx in (0, 5, 15) for shift in (1, 7, 16, 21) for width in (1, 15, 16, 17, 38, 60)]
+    for sx, dx, width in cases:
+        for fast in ((False, True) if sx % 16 == dx % 16 == width % 16 == 0 else (False,)):
+            mem = bytearray(0xC0000)
+            mem[0xB8000:0xB8030] = base
+
+            def adr(x):
+                return (x + width - 1) // 16 * 2
+
+            setup_packet(mem, 0x0005, 0x0020, 0x0000, {
+                "mode": 0x4120 if fast else 0x0120,
+                "src_seg": 0xB800, "src_adr": adr(sx), "src_sft": 15 - sx % 16,
+                "dst_seg": 0xB800, "dst_adr": adr(dx), "dst_sft": 15 - dx % 16,
+                "width": width, "height": 3, "sy": 16, "dy": 16,
+                "rmask": 0xFFFF, "wmask": 0xFFFF,
+            })
+            want = bytearray(base)
+            for y in range(3):
+                for i in range(width):
+                    s, d = sx + i, dx + i
+                    bit = base[16 * y + s // 8] >> (7 - s % 8) & 1
+                    at = 16 * y + d // 8
+                    want[at] = want[at] & ~(0x80 >> d % 8) | bit << (7 - d % 8)
+            await run_gcp_blit(dut, mem)
+            assert mem[0xB8000:0xB8030] == want, f"{sx} -> {dx}, {width} dots, fast={fast}"

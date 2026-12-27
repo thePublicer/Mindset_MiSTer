@@ -17,6 +17,10 @@
 //        * General Bit-Shifted ROP Blit (barrel shifter w/ preload, 8 ROPs,
 //          rmask, rotated wmask, start/mid/end edge masks, source inc/fixed,
 //          and 1/2/4/8 bpp transparent pixel masking)
+//    - Right-to-left copies (mode[5]): the BIOS sets this bit for INT EFh AH=08h
+//      DX bits 2/3 and then gives the addresses of the right-hand words but
+//      the shifts of the left edge. No document describes the bit; working
+//      through each row backwards is a guess that fits these packets.
 //    - Supports both aligned (1-cycle) and unaligned (2-cycle) 16-bit bus accesses
 //============================================================================
 
@@ -235,6 +239,13 @@ module mindset_gcp (
     logic [15:0] swmask, mwmask, ewmask, cmask;
     logic        preload;
     logic [3:0]  shift_r;
+    logic        src_extra;
+    logic [15:0] word_step;
+    assign word_step = mode[5] ? 16'hFFFE : 16'h0002;
+    // Right to left without preload, the last destination word needs nothing
+    // to the left of the source: stay on its first word (the mask hides it).
+    logic        src_at_left;
+    assign src_at_left = mode[5] && !preload;
     logic [15:0] done_status;
     logic        collided;
 
@@ -242,6 +253,7 @@ module mindset_gcp (
     logic [15:0] calc_awmask, calc_swmask, calc_mwmask, calc_ewmask;
     logic        calc_preload;
     logic [3:0]  calc_shift_r;
+    logic        calc_src_extra;
     logic [15:0] calc_gen_nw, calc_fast_nw;
 
     always_comb begin
@@ -249,6 +261,7 @@ module mindset_gcp (
         logic [31:0] wrot;
         logic [16:0] gen_bits;
         logic [16:0] fast_bits;
+        logic [16:0] src_bits;
         /* verilator lint_on UNUSEDSIGNAL */
         logic [4:0]  sft_p1;
         logic [4:0]  end_k;
@@ -278,6 +291,11 @@ module mindset_gcp (
 
         gen_bits    = {1'b0, width} + {13'd0, (4'd15 - dst_sft[3:0])} + 17'd15;
         calc_gen_nw = {3'd0, gen_bits[16:4]};
+
+        // Right to left, the first source word needed is the one at src_adr, or
+        // the one behind it when the row reads one word more than the source has.
+        src_bits       = {1'b0, width} + {13'd0, (4'd15 - src_sft[3:0])} + 17'd15;
+        calc_src_extra = (gen_bits[16:4] + {12'd0, calc_preload}) != src_bits[16:4];
 
         fast_bits    = {1'b0, width} + 17'd15;
         calc_fast_nw = {3'd0, fast_bits[16:4]};
@@ -449,6 +467,7 @@ module mindset_gcp (
             cmask       <= 16'h0000;
             preload     <= 1'b0;
             shift_r     <= 4'd0;
+            src_extra   <= 1'b0;
             done_status <= 16'h0000;
             collided    <= 1'b0;
             gcp_irq     <= 1'b0;
@@ -558,6 +577,7 @@ module mindset_gcp (
                             ewmask     <= calc_ewmask;
                             preload    <= calc_preload;
                             shift_r    <= calc_shift_r;
+                            src_extra  <= calc_src_extra;
                             nw_total   <= calc_gen_nw;
                             row_cnt    <= height;
                             state      <= ST_GEN_ROW_INIT;
@@ -607,8 +627,8 @@ module mindset_gcp (
                             end
                         end else begin
                             word_cnt <= word_cnt - 16'd1;
-                            src_cadr <= src_cadr + 16'd2;
-                            dst_cadr <= dst_cadr + 16'd2;
+                            src_cadr <= src_cadr + word_step;
+                            dst_cadr <= dst_cadr + word_step;
                             state    <= ST_FAST_RD;
                         end
                     end
@@ -616,19 +636,19 @@ module mindset_gcp (
 
                 // --- General Bit-Shifted ROP Blit ---
                 ST_GEN_ROW_INIT: begin
-                    src_cadr <= src_adr;
+                    src_cadr <= src_adr + ((mode[5] && mode[8] && src_extra) ? 16'd2 : 16'd0);
                     dst_cadr <= dst_adr;
-                    cmask    <= swmask;
+                    cmask    <= (mode[5] && nw_total != 16'd1) ? ewmask : swmask;
                     word_cnt <= nw_total;
                     prev_src <= 16'h0000;
-                    state    <= preload ? ST_GEN_PRELOAD : ST_GEN_RD_SRC;
+                    state    <= (preload || mode[5]) ? ST_GEN_PRELOAD : ST_GEN_RD_SRC;
                 end
 
                 ST_GEN_PRELOAD: begin
                     if (op_done) begin
                         prev_src <= sw16(op_rdata);
-                        if (mode[8])
-                            src_cadr <= src_cadr + 16'd2;
+                        if (mode[8] && !(src_at_left && word_cnt == 16'd1))
+                            src_cadr <= src_cadr + word_step;
                         state <= ST_GEN_RD_SRC;
                     end
                 end
@@ -640,7 +660,7 @@ module mindset_gcp (
                         logic [31:0] shifted;
                         /* verilator lint_on UNUSEDSIGNAL */
                         cur_src     = sw16(op_rdata);
-                        shifted     = {prev_src, cur_src} >> shift_r;
+                        shifted     = (mode[5] ? {cur_src, prev_src} : {prev_src, cur_src}) >> shift_r;
                         prev_src    <= cur_src;
                         src_shifted <= shifted[15:0] & rmask;
                         state       <= ST_GEN_RD_DST;
@@ -671,11 +691,11 @@ module mindset_gcp (
                         end else begin
                             logic [15:0] next_wc;
                             next_wc = word_cnt - 16'd1;
-                            if (mode[8])
-                                src_cadr <= src_cadr + 16'd2;
-                            dst_cadr <= dst_cadr + 16'd2;
+                            if (mode[8] && !(src_at_left && next_wc == 16'd1))
+                                src_cadr <= src_cadr + word_step;
+                            dst_cadr <= dst_cadr + word_step;
                             word_cnt <= next_wc;
-                            cmask    <= (next_wc == 16'd1) ? ewmask : mwmask;
+                            cmask    <= (next_wc != 16'd1) ? mwmask : (mode[5] ? swmask : ewmask);
                             state    <= ST_GEN_RD_SRC;
                         end
                     end
