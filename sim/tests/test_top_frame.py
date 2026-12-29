@@ -1328,6 +1328,7 @@ def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
     """Verify Vmindset_top with 64 KB Mindset II BIOS (--rom-lo/hi and 70 KB boot.rom),
     512 KB RAM, 128 KB VRAM (0xA0000-0xBFFFF) + VDP reg 5 bank flipping, and --m1001 override.
     """
+    # The ROM fills 2 x 31 KB with REP STOSW: 9 clocks a word, almost 3 frames.
     # 1) Split 32 KB lo/hi EPROMs -> Auto Mindset II profile (512 KB RAM, 128 KB VRAM), Bank 1 (0xB8000 = blue)
     m2_hi_bank = build_m2_vdp_test_rom(flip_to_b000=False)
     lo_path = tmp_path / "m2_lo.bin"
@@ -1342,7 +1343,7 @@ def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
             "--rom-lo", str(lo_path),
             "--rom-hi", str(hi_path),
             "--log-io",
-            "--frames", "2",
+            "--frames", "5",
             "--screenshot", str(png_b800),
         ],
         capture_output=True,
@@ -1372,7 +1373,7 @@ def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
             str(SIM_BIN),
             "--bios", str(boot70k_path),
             "--log-io",
-            "--frames", "2",
+            "--frames", "5",
             "--screenshot", str(png_b000),
         ],
         capture_output=True,
@@ -1398,7 +1399,7 @@ def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
             "--m1001",
             "--log-io",
             "--stop-on-hlt",
-            "--cycles", "1200000",
+            "--cycles", "2400000",
         ],
         capture_output=True,
         text=True,

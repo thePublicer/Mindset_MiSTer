@@ -210,6 +210,8 @@ module mindset_top #(
     logic        cpu_pace_hold;
     logic        cpu_insn_start;
     logic        cpu_branch_flush;
+    logic        cpu_pace_rep_hold;
+    logic [5:0]  cpu_pace_extra;
 
     // Authentic 6.000 MHz Intel 80186 execution pacing:
     //   The Mindset 80186 runs at CLKOUT = 6.000 MHz (12 MHz / 2) with
@@ -221,31 +223,38 @@ module mindset_top #(
     //     - Instruction decode/execute base : +5 clocks
     //     - Taken branch / prefetch flush   : +10 clocks (LOOP/JMP/CALL ~15 clks on 80186)
     //     - CPU data/I/O/PCB bus cycle      : +4 clocks (80186 T1-T4)
-    logic [5:0]  cpu_pace_cnt;
-    logic [5:0]  pace_add;
-    logic [6:0]  pace_next;
+    //     - Long instructions               : what Intel's data sheet has beyond
+    //       that (cpu_pace_extra: MUL, DIV, shifts, INT, IRET, REP strings)
+    //   The budget is paid before the next instruction starts. A REP string
+    //   instruction also pays before each memory access, all but 3 clocks. They
+    //   let the access start early, so that its latency does not add up.
+    logic [6:0]  cpu_pace_cnt;
+    logic [6:0]  pace_add;
+    logic [7:0]  pace_next;
 
     always_comb begin
-        pace_add  = (cpu_insn_start   ? 6'd5  : 6'd0)
-                  + (cpu_branch_flush ? 6'd10 : 6'd0)
-                  + (data_m_ack       ? 6'd4  : 6'd0);
+        pace_add  = (cpu_insn_start   ? 7'd5  : 7'd0)
+                  + (cpu_branch_flush ? 7'd10 : 7'd0)
+                  + (data_m_ack       ? 7'd4  : 7'd0)
+                  + {1'b0, cpu_pace_extra};
         pace_next = {1'b0, cpu_pace_cnt} + {1'b0, pace_add};
-        if (ce_6m && (cpu_pace_cnt != 6'd0))
-            pace_next = pace_next - 7'd1;
-        if (pace_next > 7'd31)
-            pace_next = 7'd31;
+        if (ce_6m && (cpu_pace_cnt != 7'd0))
+            pace_next = pace_next - 8'd1;
+        if (pace_next[7])
+            pace_next = 8'd127;
     end
 
     always_ff @(posedge clk_sys) begin
         if (cpu_reset)
-            cpu_pace_cnt <= 6'd0;
+            cpu_pace_cnt <= 7'd0;
         else if (CPU_6MHZ_PACING)
-            cpu_pace_cnt <= pace_next[5:0];
+            cpu_pace_cnt <= pace_next[6:0];
         else
-            cpu_pace_cnt <= 6'd0;
+            cpu_pace_cnt <= 7'd0;
     end
 
-    assign cpu_pace_hold = CPU_6MHZ_PACING && (cpu_pace_cnt != 6'd0);
+    assign cpu_pace_hold     = CPU_6MHZ_PACING && (cpu_pace_cnt != 7'd0);
+    assign cpu_pace_rep_hold = CPU_6MHZ_PACING && (cpu_pace_cnt[6:2] != 5'd0);
 
     logic        esc_trap;  // RELREG bit 15: ESC opcodes raise INT 7
 
@@ -278,8 +287,10 @@ module mindset_top #(
         .debug_wr_val     (16'h0000),
         .debug_wr_en      (1'b0),
         .pace_hold        (cpu_pace_hold),
+        .pace_rep_hold    (cpu_pace_rep_hold),
         .cpu_insn_start   (cpu_insn_start),
-        .cpu_branch_flush (cpu_branch_flush)
+        .cpu_branch_flush (cpu_branch_flush),
+        .cpu_pace_extra   (cpu_pace_extra)
     );
 
     // -------------------------------------------------------------------------

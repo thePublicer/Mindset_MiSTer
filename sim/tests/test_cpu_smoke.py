@@ -949,6 +949,77 @@ async def test_s80x86_6mhz_system_timer_diagnostic(dut):
     assert rem_cx > 50, f"BIOS-style MC polling timeout too tight or failed: rem_cx={rem_cx}"
 
 
+# (name, setup code, instruction, how often, Intel's clocks for all of them together)
+#   setup starts with BX=0x0500 (even), BP=1, SI=0x0600, DI=0x0700, DS=ES=SS=0
+PACING_CASES = [
+    ("MUL word",       "",         "F7E5",     32, 32 * 35),
+    ("IMUL word",      "",         "F7ED",     32, 32 * 34),
+    ("MUL word [BX]",  "",         "F727",     32, 32 * 41),
+    ("DIV word",       "",         "F7F5",     32, 32 * 38),
+    ("IDIV word",      "",         "F7FD",     32, 32 * 53),
+    ("SHL reg,8",      "",         "C1E608",   32, 32 * 13),
+    ("SHR reg,CL=31",  "B11F",     "D3EE",     32, 32 * 36),
+    ("ROL [BX],4",     "",         "C10704",   32, 32 * 21),
+    ("INT + IRET",     "",         "CD65",     32, 32 * 75),
+    ("REP MOVSW",      "B9C800",   "F3A5",      1, 8 + 8 * 200),
+    ("REP MOVSW odd",  "4647B9C800", "F3A5",    1, 8 + 16 * 200),
+    ("REP STOSW",      "B9C800",   "F3AB",      1, 6 + 9 * 200),
+    ("REP LODSW",      "B9C800",   "F3AD",      1, 6 + 11 * 200),
+    ("REPE SCASW",     "31C0BF0010B9C800", "F3AF", 1, 5 + 15 * 200),
+    ("REPE CMPSW",     "BE0010BF0010B9C800", "F3A7", 1, 5 + 22 * 200),
+]
+
+
+def build_pacing_rom() -> bytes:
+    """Time each entry of PACING_CASES with Timer 0 and write the ticks to 0x9000, 0x9002, ..."""
+    rom = bytearray(0x8000)
+    code = bytearray.fromhex(
+        "FA FC 31C0 8ED8 8EC0 8ED0 BC0004"  # CLI; CLD; DS=ES=SS=0; SP=0x400
+        "C70694010070 C706960100F8"         # INT 65h -> F800:7000 (an IRET)
+        "BF0010 B9C800 F3AB"                # 200 zero words at 0x1000
+        "C70600050100"                      # word [0x500] = 1
+        "BA56FF B801C0 EF"                  # Timer 0 on, continuous
+    )
+    for i, (_, setup, insn, count, _) in enumerate([("empty", "", "", 0, 0)] + PACING_CASES):
+        code += bytes.fromhex("BB0005 BD0100 BE0006 BF0007 31D2 B8D204")  # DX:AX = 1234
+        code += bytes.fromhex(setup)
+        code += bytes.fromhex("50 52 BA50FF 31C0 EF 5A 58")  # T0CNT = 0
+        code += bytes.fromhex(insn) * count
+        code += bytes.fromhex("BA50FF ED")                   # AX = T0CNT
+        code += bytes([0xBA, i * 2, 0x90, 0xEF])
+    code += b"\xF4"
+    assert len(code) < 0x7000
+    rom[0:len(code)] = code
+    rom[0x7000] = 0xCF
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    return bytes(rom)
+
+
+@cocotb.test()
+async def test_s80x86_instruction_clocks(dut):
+    """Long instructions take the clocks of Intel's 80186 data sheet (272430-002)."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+    await load_rom_and_boot(dut, build_pacing_rom(), [range(0, 0x900), range(0x6FFE, 0x7002), range(0x7FF0, 0x8000)])
+
+    ticks = {}
+    for _ in range(400000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            ticks[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            break
+    else:
+        assert False, f"Pacing ROM did not halt; {ticks}"
+
+    wrong = []
+    for i, (name, _, _, _, expected) in enumerate(PACING_CASES, 1):
+        clocks = (ticks[0x9000 + i * 2] - ticks[0x9000]) * 4
+        dut._log.info(f"{name}: {clocks} clocks, Intel {expected}")
+        if abs(clocks - expected) > max(8, expected * 0.03):
+            wrong.append((name, clocks, expected))
+    assert not wrong, f"(name, clocks, Intel): {wrong}"
+
+
 def build_imul_flags_rom() -> bytes:
     """Verify Intel 80186 signed IMUL (1-op & 3-op imm) CF/OF flags vs unsigned MUL."""
     rom = bytearray(0x8000)

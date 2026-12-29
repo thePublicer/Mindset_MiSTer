@@ -50,8 +50,12 @@ module Core(input logic clk,
             input logic debug_wr_en,
             // Optional instruction-boundary cycle pacing
             input logic pace_hold,
+            // Holds the next memory access of a REP string instruction
+            input logic pace_rep_hold,
             output logic cpu_insn_start,
-            output logic cpu_branch_flush);
+            output logic cpu_branch_flush,
+            // Clocks to add beyond the common base, bus and branch budget
+            output logic [5:0] cpu_pace_extra);
 
 // verilator lint_off UNUSED
 Instruction wr_instruction, cur_instruction, next_instruction_value;
@@ -163,6 +167,7 @@ wire loadstore_start = (mem_read | mem_write) & ~loadstore_complete;
 wire loadstore_is_store = mem_write;
 wire loadstore_complete;
 wire loadstore_busy;
+wire loadstore_m_access;
 assign mar_wr_val = mar_wr_sel == MARWrSel_EA ?
     effective_address : alu_out[15:0];
 
@@ -406,7 +411,7 @@ LoadStore       LoadStore(.clk(clk),
                           .m_addr(data_m_addr),
                           .m_data_in(data_m_data_in),
                           .m_data_out(data_m_data_out),
-                          .m_access(data_m_access),
+                          .m_access(loadstore_m_access),
                           .m_ack(data_m_ack),
                           .m_wr_en(data_m_wr_en),
                           .m_bytesel(data_m_bytesel),
@@ -490,6 +495,86 @@ Microcode       Microcode(.clk(clk),
 
 assign cpu_insn_start   = instruction_fifo_rd_en;
 assign cpu_branch_flush = prefetch_load_new_ip;
+
+// Instruction pacing: what an instruction takes on an 80186 beyond the budget
+// that mindset_top charges to all of them (5 clocks, +4 for each bus cycle,
+// +10 for a branch). The numbers are the register forms in Intel's 80186 data
+// sheet (order number 272430-002), at the short end where it gives a range.
+reg pace_insn_started;
+reg pace_rep_string;    // a REP string instruction is running
+reg pace_string_done;   // one of its memory operands is finished
+reg pace_shift_step;    // the ALU shifted by one place
+
+wire pace_is_string = cur_instruction.opcode[7:2] == 6'b011011 || // INS, OUTS
+                      cur_instruction.opcode[7:2] == 6'b101001 || // MOVS, CMPS
+                      cur_instruction.opcode[7:1] == 7'b1010101 || // STOS
+                      cur_instruction.opcode[7:2] == 6'b101011;    // LODS, SCAS
+wire pace_has_rep = cur_instruction.rep != REP_PREFIX_NONE;
+wire pace_rm_is_mem = cur_instruction.mod_rm[7:6] != 2'b11;
+
+always_ff @(posedge clk or posedge reset)
+    if (reset) begin
+        pace_insn_started <= 1'b0;
+        pace_rep_string <= 1'b0;
+        pace_string_done <= 1'b0;
+        pace_shift_step <= 1'b0;
+    end else begin
+        pace_insn_started <= instruction_fifo_rd_en;
+        // An interrupt between two rounds pushes at the normal speed.
+        if (start_interrupt || do_next_instruction)
+            pace_rep_string <= 1'b0;
+        else if (pace_insn_started)
+            pace_rep_string <= pace_is_string && pace_has_rep;
+        pace_string_done <= pace_rep_string && loadstore_complete;
+        pace_shift_step <= multibit_shift && |tmp_val[4:0] &&
+            alu_op >= ALUOp_SHR && alu_op <= ALUOp_RCR;
+    end
+
+always_comb begin
+    cpu_pace_extra = 6'd0;
+    if (pace_insn_started) begin
+        case (cur_instruction.opcode)
+        8'hf6, 8'hf7:
+            if (cur_instruction.mod_rm[5]) begin
+                case ({cur_instruction.mod_rm[4:3], cur_instruction.opcode[0]})
+                3'b000: cpu_pace_extra = 6'd21;     // MUL byte: 26
+                3'b001: cpu_pace_extra = 6'd30;     // MUL word: 35
+                3'b010: cpu_pace_extra = 6'd20;     // IMUL byte: 25
+                3'b011: cpu_pace_extra = 6'd29;     // IMUL word: 34
+                3'b100: cpu_pace_extra = 6'd24;     // DIV byte: 29
+                3'b101: cpu_pace_extra = 6'd33;     // DIV word: 38
+                3'b110: cpu_pace_extra = 6'd39;     // IDIV byte: 44
+                default: cpu_pace_extra = 6'd48;    // IDIV word: 53
+                endcase
+                if (pace_rm_is_mem)                 // 6 more, 4 are the bus cycle
+                    cpu_pace_extra = cpu_pace_extra + 6'd2;
+            end
+        8'h69, 8'h6b: cpu_pace_extra = 6'd17;       // IMUL by a constant: 22
+        8'hc0, 8'hc1, 8'hd2, 8'hd3:                 // 5+n, memory 17+n
+            cpu_pace_extra = pace_rm_is_mem ? 6'd4 : 6'd0;
+        8'hcc: cpu_pace_extra = 6'd10;              // INT 3: 45
+        8'hcd: cpu_pace_extra = 6'd12;              // INT n: 47
+        8'hcf: cpu_pace_extra = 6'd1;               // IRET: 28
+        8'h6c, 8'h6d, 8'h6e, 8'h6f, 8'ha4, 8'ha5:   // 8+8n
+            cpu_pace_extra = pace_has_rep ? 6'd3 : 6'd0;
+        8'haa, 8'hab, 8'hac, 8'had:                 // 6+9n, 6+11n
+            cpu_pace_extra = pace_has_rep ? 6'd1 : 6'd0;
+        default: ;
+        endcase
+    end else if (pace_string_done) begin
+        case (cur_instruction.opcode[3:1])
+        3'b101: cpu_pace_extra = 6'd5;              // STOS: 9 for each round
+        3'b110: cpu_pace_extra = cur_instruction.opcode[7] ? 6'd7 : 6'd0; // LODS: 11
+        3'b111: cpu_pace_extra = cur_instruction.opcode[7] ? 6'd11 : 6'd0; // SCAS: 15
+        3'b011: cpu_pace_extra = 6'd7;              // CMPS: 22, for two operands
+        default: ;                                  // MOVS, INS, OUTS: 8 are the bus cycles
+        endcase
+    end else if (pace_shift_step) begin
+        cpu_pace_extra = 6'd1;
+    end
+end
+
+assign data_m_access = loadstore_m_access && !(pace_rep_string && pace_rep_hold);
 
 IP              IP(.clk(clk),
                    .reset(reset),
