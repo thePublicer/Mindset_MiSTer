@@ -1,6 +1,7 @@
 import struct
 import subprocess
 from pathlib import Path
+import pytest
 from PIL import Image
 
 SIM_DIR = Path(__file__).resolve().parent.parent
@@ -1409,6 +1410,77 @@ def test_mindset2_64k_bios_512k_ram_128k_vram(tmp_path):
     assert "halted=1" in res3.stdout, res3.stdout
     for exp in ("IO WR [9000] = FFFF", "IO WR [9002] = FFFF", "IO WR [9004] = FFFF", "IO WR [900C] = FFFF"):
         assert exp in res3.stdout, res3.stdout
+
+
+def build_port_8200_test_rom(port_writes: bytes, reg5: int) -> bytes:
+    """64 KB BIOS ROM that puts one color at the top of each 32 KB VRAM bank, runs port_writes and sets VDP reg 5."""
+    rom = bytearray(b"\xFF" * 0x10000)
+    code = bytearray()
+
+    def out16(port: int, val: int):
+        code.extend(bytes([0xB8]) + struct.pack("<H", val) + bytes([0xBA]) + struct.pack("<H", port) + bytes([0xEF]))
+
+    out16(0x8322, 0x0151)
+    out16(0x8320, 0x0000)
+    out16(0x8322, 0x0154)
+    for idx in range(16):
+        out16(0x8320, pal_word(idx, 0, 7 - idx) if 1 <= idx <= 4 else 0)
+    out16(0x8322, 0x0151)
+    out16(0x8320, 0x0000)
+    out16(0x8322, 0x0150)
+    out16(0x8320, 0x0000)
+    # Colors 1..4 on the first 20 rows (320x200x16) of 0xA0000, 0xA8000, 0xB0000, 0xB8000
+    for i, seg in enumerate((0xA000, 0xA800, 0xB000, 0xB800)):
+        code.extend(bytes([0xB8]) + struct.pack("<H", seg) + bytes([0x8E, 0xC0, 0x31, 0xFF, 0xB9]) + struct.pack("<H", 1600))
+        code.extend(bytes([0xB8]) + struct.pack("<H", 0x1111 * (i + 1)) + bytes([0xFC, 0xF3, 0xAB]))
+    code.extend(port_writes)
+    out16(0x8322, 0x0155)
+    out16(0x8320, reg5)
+    code.extend(bytes([0xBA, 0x00, 0x82, 0xED]) + bytes([0xBA, 0x00, 0x90, 0xEF]))  # in ax,8200h -> out 9000h
+    code.append(0xF4)
+    rom[0:len(code)] = code
+    rom[0xFFF0:0xFFFC] = bytes([0xBA, 0xA0, 0xFF, 0xB8, 0x3C, 0xE0, 0xEF, 0xEA, 0x00, 0x00, 0x00, 0xF0])
+    return bytes(rom)
+
+
+def _out8(port: int, val: int) -> bytes:
+    return bytes([0xBA]) + struct.pack("<H", port) + bytes([0xB0, val, 0xEE])
+
+
+def _out16(port: int, val: int) -> bytes:
+    return bytes([0xBA]) + struct.pack("<H", port) + bytes([0xB8]) + struct.pack("<H", val) + bytes([0xEF])
+
+
+@pytest.mark.parametrize(
+    "writes, reg5, vram_kb, bank",
+    [
+        (b"", 0x0800, 128, 4),                                       # reset value 1: 0xB8000
+        (b"", 0x0000, 128, 3),
+        (_out8(0x8200, 0), 0x0800, 128, 2),                          # 0xA8000
+        (_out8(0x8200, 0), 0x0000, 128, 1),                          # 0xA0000
+        (_out8(0x8200, 0xFE), 0x0800, 128, 2),                       # only bit 0 counts
+        (_out8(0x8200, 0) + _out8(0x8200, 1), 0x0800, 128, 4),
+        (_out8(0x8201, 0), 0x0800, 128, 4),                          # high byte lane: no effect
+        (_out8(0x8200, 0) + _out8(0x8201, 1), 0x0800, 128, 2),
+        (_out16(0x8200, 0xFF00), 0x0800, 128, 2),                    # word write: low byte decides
+        (_out8(0x8202, 0), 0x0800, 128, 4),                          # next word: not decoded
+        (_out8(0x8200, 0), 0x0000, 32, 4),                           # 32 KB machine always shows 0xB8000
+    ],
+)
+def test_mindset2_port_8200_display_half(tmp_path, writes, reg5, vram_kb, bank):
+    """Port 0x8200 bit 0 and VDP reg 5 bit 11 pick the 32 KB of the 128 KB VRAM that the display reads."""
+    bios = tmp_path / "port8200.bin"
+    bios.write_bytes(build_port_8200_test_rom(writes, reg5))
+    png = tmp_path / "port8200.png"
+    res = subprocess.run(
+        [str(SIM_BIN), "--bios", str(bios), "--vram-kb", str(vram_kb), "--log-io", "--frames", "4", "--screenshot", str(png)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "IO WR [9000] = 0000" in res.stdout, res.stdout  # reads give 0
+    assert Image.open(png).getpixel((20, 10)) == (rgb3_to_8(bank), 0, rgb3_to_8(7 - bank))
 
 
 def test_video_record_avi_with_audio(tmp_path):

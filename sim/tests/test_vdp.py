@@ -26,6 +26,7 @@ async def reset_vdp(dut):
     dut.io_bytesel.value = 0b11
     dut.io_wdata.value = 0
     dut.vram_rdata.value = 0
+    dut.disp_64k_hi.value = 1
     for _ in range(4):
         await RisingEdge(dut.clk)
     dut.reset.value = 0
@@ -320,3 +321,39 @@ async def test_vdp_reg5_readback_and_bank_hi(dut):
     await vdp_write(dut, 0, cur ^ 0x0800)
     assert int(dut.vram_bank_hi.value) == 0
     assert await vdp_read(dut, 0) == 0x0295
+
+
+@cocotb.test()
+async def test_vdp_port_8200_half_and_interlaced_weave(dut):
+    """vram_64k_hi follows port 0x8200; alternating halves with interlaced sync are woven into 400 lines."""
+    cocotb.start_soon(Clock(dut.clk, 35, "ns").start())
+    await reset_vdp(dut)
+
+    async def halves(dispctrl: int, before: int, after: int):
+        """Switch before -> after in VBlank; return the half read on lines 0..3 and 399 of the next frame."""
+        dut.ce_vdp.value = 0
+        await vdp_write(dut, 1, dispctrl)
+        dut.disp_64k_hi.value = before
+        dut.ce_vdp.value = 1
+        # Let one whole frame end with "before", then switch in VBlank
+        while int(dut.vcnt.value) != 479:
+            await RisingEdge(dut.clk)
+        while int(dut.vcnt.value) != 485:
+            await RisingEdge(dut.clk)
+        dut.disp_64k_hi.value = after
+        seen = []
+        for line in (0, 1, 2, 3, 399):
+            while not (int(dut.vcnt.value) == line and int(dut.hcnt.value) == 100):
+                await RisingEdge(dut.clk)
+            seen.append(int(dut.vram_64k_hi.value))
+        return seen
+
+    # Without interlaced sync the port alone decides, on every line
+    assert await halves(0x0000, 1, 0) == [0] * 5
+    assert await halves(0x0000, 0, 1) == [1] * 5
+    # Interlaced sync (dispctrl[7]) with a constant half: unchanged
+    assert await halves(0x0080, 1, 1) == [1] * 5
+    assert await halves(0x0080, 0, 0) == [0] * 5
+    # Alternating halves: even lines from 0xB0000, odd lines from 0xA0000, the same in both fields
+    assert await halves(0x0080, 1, 0) == [1, 0, 1, 0, 0]
+    assert await halves(0x0080, 0, 1) == [1, 0, 1, 0, 0]

@@ -524,7 +524,7 @@ module mindset_top #(
     //   0x00000 - 0x7FFFF : 256/512 KB System RAM (BRAM or external DDR3)
     //   0x80000 - 0x8FFFF :  64 KB Front Cart 1 ROM / NVRAM (Left slot)
     //   0x90000 - 0x9FFFF :   4 KB Front Cart 1 Hybrid NVRAM (mirrored in 64 KB)
-    //   0xA0000 - 0xBFFFF : 32/128 KB Video RAM (dual-port, VDP wreg 5 [11] selects bank)
+    //   0xA0000 - 0xBFFFF : 32/128 KB Video RAM (dual-port, port 0x8200 [0] + VDP wreg 5 [11] select bank)
     //   0xC0000 - 0xCFFFF :  32 KB Front Cart 2 ROM / NVRAM (Right slot, mirrored)
     //   0xD0000 - 0xDFFFF :   4 KB Front Cart 2 Hybrid NVRAM (mirrored in 64 KB)
     //   0xF0000 - 0xFFFFF :  32/64 KB BIOS ROM (auto-sized from ioctl_index == 0)
@@ -591,10 +591,11 @@ module mindset_top #(
     logic [7:0]  vram_q_lo, vram_q_hi;
     logic [13:0] vdp_vram_addr;
     logic        vdp_vram_bank_hi;
+    logic        vdp_vram_64k_hi;
     logic [15:0] vdp_vram_addr_full;
     logic [15:0] vdp_vram_data;
 
-    assign vdp_vram_addr_full = {1'b1, eff_vram_128k ? vdp_vram_bank_hi : 1'b1, vdp_vram_addr};
+    assign vdp_vram_addr_full = {eff_vram_128k ? {vdp_vram_64k_hi, vdp_vram_bank_hi} : 2'b11, vdp_vram_addr};
 
     always_ff @(posedge clk_sys) begin
         if (mem_access && sel_vram && mem_wr_en && mem_bytesel[0])
@@ -961,6 +962,7 @@ module mindset_top #(
     //   0x8080 - 0x80BF : Slot 0 Stereo Sound Module (ID 0x13 or i8042)
     //   0x80C0 - 0x80FF : Slot 1 RS-232 Serial Module (ID 0x73/0xF3 or INS8250)
     //   0x8100 - 0x813F : Slot 2 SASI Hard Disk Module (ID 0xEF or Xebec S1410)
+    //   0x8200          : Mindset II display 64 KB half (W, bit 0: 1 = 0xB0000, 0 = 0xA0000; reads 0)
     //   0x8280 - 0x8283 : System MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x82A0 - 0x82A3 : On-board Sound MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x8300 - 0x8301 : GCP Blitter
@@ -979,6 +981,7 @@ module mindset_top #(
     logic slot0_io_sel;
     logic slot1_io_sel;
     logic slot2_io_sel;
+    logic disp_64k_sel;
     logic syscpu_io_sel;
     logic sndcpu_io_sel;
     logic vdp_io_sel;
@@ -999,6 +1002,7 @@ module mindset_top #(
     assign slot0_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_10);
     assign slot1_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_11);
     assign slot2_io_sel    = (io_bus_addr[15:6] == 10'b1000_0001_00);
+    assign disp_64k_sel    = (io_bus_addr[15:1] == 15'h4100);
     assign syscpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1000_00);
     assign sndcpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1010_00);
     assign vdp_io_sel      = (io_bus_addr[15:2] == 14'b1000_0011_0010_00);
@@ -1055,6 +1059,15 @@ module mindset_top #(
     assign snd_slot0_rd   = io_start && slot0_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
     assign snd_slot0_wr   = io_start && slot0_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
     assign gcp_irq_clr_stb = io_start && gcp_irst_sel && io_bus_wr_en;
+
+    // Mindset II port 0x8200: 64 KB half of the 128 KB VRAM that the display reads (no effect with 32 KB)
+    logic        disp_64k_hi;
+    always_ff @(posedge clk_sys) begin
+        if (cpu_reset)
+            disp_64k_hi <= 1'b1;
+        else if (io_start && disp_64k_sel && io_bus_wr_en && io_bus_bytesel[0])
+            disp_64k_hi <= io_bus_wdata[0];
+    end
 
     logic        vdp_io_access;
     logic        vdp_io_wr_en;
@@ -1243,6 +1256,8 @@ module mindset_top #(
         .io_ack       (vdp_io_ack),
         .vram_addr    (vdp_vram_addr),
         .vram_bank_hi (vdp_vram_bank_hi),
+        .disp_64k_hi  (disp_64k_hi),
+        .vram_64k_hi  (vdp_vram_64k_hi),
         .vram_rdata   (vdp_vram_data),
         .irq_vblank   (vdp_irq_vblank),
         .irq_scanline (vdp_irq_scanline),

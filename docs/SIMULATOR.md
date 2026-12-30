@@ -140,7 +140,7 @@ make -C sim lint
 # Build Verilator C++ simulator
 make -C sim sim
 
-# Run full verification suite (lint + 47 cocotb unit/system tests + 14 pytest tests)
+# Run full verification suite (lint + 49 cocotb unit/system tests + 25 pytest tests)
 make -C sim test
 ```
 

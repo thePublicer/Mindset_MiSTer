@@ -32,6 +32,9 @@ module mindset_vdp (
     // Dedicated Port B read access to 32 KB VRAM bank (16K x 16-bit) + Mindset II 128 KB VRAM bank select
     output logic [13:0] vram_addr,
     output logic        vram_bank_hi,
+    // Mindset II port 0x8200 bit 0 (1 = 0xB0000-0xBFFFF, 0 = 0xA0000-0xAFFFF) and the 64 KB half to read now
+    input  logic        disp_64k_hi,
+    output logic        vram_64k_hi,
     input  logic [15:0] vram_rdata,
 
     // Interrupt outputs to 80186 PCB
@@ -431,6 +434,23 @@ module mindset_vdp (
 
     // Mux VRAM Port B address: give priority to rreg==1 CPU readback for 1 cycle
     assign vram_addr = start_vram_readback ? intaddr[14:1] : scan_vram_addr;
+
+    // Mindset II 64 KB half (port 0x8200). With interlaced sync (dispctrl[7]) software can switch halves in
+    // every VBlank to get 400 lines from a 200-line mode: 0xB0000 holds the even lines, 0xA0000 the odd ones
+    // (BIOS 2.10 INT EEh AX=4211h/4210h, PC Paintbrush II). This raster is progressive, so while the halves
+    // alternate, both are woven into each frame instead of showing one line-doubled half per frame.
+    // The BIOS's even/odd flag has no known hardware reference here, so the half itself tells the field.
+    logic disp_64k_hi_prev; // half shown at the end of the previous frame
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset)
+            disp_64k_hi_prev <= 1'b1;
+        else if (ce_vdp && (hcnt == H_TOTAL - 10'd1) && (vcnt == V_VIS - 10'd1))
+            disp_64k_hi_prev <= disp_64k_hi;
+    end
+
+    logic weave_64k;
+    assign weave_64k   = dispctrl[7] && (disp_64k_hi != disp_64k_hi_prev);
+    assign vram_64k_hi = (weave_64k && !start_vram_readback) ? !ay_pre[0] : disp_64k_hi;
 
     // =========================================================================
     // 1-Cycle Video Output Pipeline (aligned with synchronous BRAM read)
