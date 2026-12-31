@@ -639,3 +639,180 @@ async def test_fdc_gwbasic_track40_protection(dut):
     assert len(s_39) == 512 and s_39[0] == 0x39 and s_39[511] == 0x39, "C=39 H=1 R=9 must map to LBA 719"
     await clear_irq(dut)
 
+
+@cocotb.test()
+async def test_fdc_mixed_sector_1024b_and_custom_ids(dut):
+    """Verify MINDIMD1 mixed-sector container: READ ID walking track order, 1024-byte (N=3)
+    READ DATA & WRITE DATA across two 512-byte SD blocks, custom C/H/R/N matching (WC on wrong cyl),
+    and empty-track Missing Address Mark (ND | MA)."""
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start())
+    await reset_fdc(dut)
+
+    # Build a 4-cylinder, 1-head MINDIMD1 container (LBA 0=hdr, LBA 1..4=track dirs, LBA 5..=data)
+    cyls, heads = 4, 1
+    num_tracks = cyls * heads
+    data_lba = 1 + num_tracks
+
+    sec_t0_r1   = bytes([0x10 + (i & 0x0F) for i in range(512)])
+    sec_t1_r101 = bytes([(i * 3 + 7) & 0xFF for i in range(1024)])
+    sec_t1_r102 = bytes([0xAA] * 1024)
+    sec_t2_c99  = bytes([(i ^ 0x5A) & 0xFF for i in range(256)])
+
+    tracks = [
+        [(0, 0, 1, 2, sec_t0_r1)],                           # Track 0: 1x 512 B
+        [(1, 0, 101, 3, sec_t1_r101), (1, 0, 102, 3, sec_t1_r102)],  # Track 1: 2x 1024 B (R=101,102)
+        [(99, 0, 5, 1, sec_t2_c99)],                         # Track 2: 1x 256 B with id_c=99
+        [],                                                   # Track 3: empty
+    ]
+
+    total_data_blks = sum(2 if n == 3 else 1 for trk in tracks for (_, _, _, n, _) in trk)
+    total_blks = data_lba + total_data_blks
+    disk0 = bytearray(total_blks * 512 + 16)
+    disk0[0:8] = b"MINDIMD1"
+    disk0[8] = cyls
+    disk0[9] = heads
+    disk0[10] = num_tracks & 0xFF
+    disk0[11] = (num_tracks >> 8) & 0xFF
+
+    cur_lba = data_lba
+    for ti, trk in enumerate(tracks):
+        d = (1 + ti) * 512
+        disk0[d] = len(trk)
+        for i, (ic, ih, ir, in_sz, payload) in enumerate(trk):
+            e = d + 8 + i * 8
+            disk0[e:e + 6] = bytes([ic, ih, ir, in_sz, cur_lba & 0xFF, (cur_lba >> 8) & 0xFF])
+            disk0[cur_lba * 512 : cur_lba * 512 + len(payload)] = payload
+            cur_lba += 2 if in_sz == 3 else 1
+    disk0[total_blks * 512 : total_blks * 512 + 8] = b"MINDIMD1"
+
+    disks = [disk0, bytearray(368640)]
+    await mount_disk(dut, 0, len(disk0))
+
+    # Reset FDC + motor ON drive 0
+    await write_ctrl(dut, 0x06)
+    await wait_fdc_int(dut)
+    for _ in range(4):
+        await send_cmd(dut, [0x08])
+        await read_result(dut, 2)
+    await clear_irq(dut)
+    await send_cmd(dut, [0x03, 0xDF, 0x02])  # SPECIFY DMA mode
+
+    async def seek_and_wait(cyl: int):
+        await send_cmd(dut, [0x0F, 0x00, cyl])
+        await wait_fdc_int(dut)
+        await send_cmd(dut, [0x08])
+        assert await read_result(dut, 2) == [0x20, cyl]
+        await clear_irq(dut)
+
+    async def run_with_sd(max_clks: int = 12000):
+        for _ in range(max_clks):
+            await service_sd_once(dut, disks)
+            if int(dut.fdc_int.value):
+                return
+            await RisingEdge(dut.clk)
+        raise AssertionError("Timeout waiting for FDC IRQ with SD service")
+
+    # 1) Track 1: READ ID walks R=101 (N=3) -> R=102 (N=3)
+    await seek_and_wait(1)
+    await send_cmd(dut, [0x4A, 0x00])
+    await run_with_sd()
+    assert await read_result(dut, 7) == [0x00, 0x00, 0x00, 1, 0, 101, 3]
+    await clear_irq(dut)
+
+    await send_cmd(dut, [0x4A, 0x00])
+    await run_with_sd()
+    assert await read_result(dut, 7) == [0x00, 0x00, 0x00, 1, 0, 102, 3]
+    await clear_irq(dut)
+
+    # 2) Track 1: READ DATA 1024-byte sector R=101, N=3
+    await write_dma_cnt(dut, 1023)
+    await send_cmd(dut, [0x66, 0x00, 1, 0, 101, 3, 105, 0x2A, 0xFF])
+    got_1024 = bytearray()
+    for _ in range(20000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            got_1024.append(int(dut.dma_rdata.value))
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+        if int(dut.fdc_int.value):
+            break
+        await RisingEdge(dut.clk)
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 1, 0, 102, 3], f"Unexpected 1024B READ result: {res}"
+    assert bytes(got_1024) == sec_t1_r101, "1024-byte READ DATA payload mismatch"
+    await clear_irq(dut)
+
+    # 3) Track 1: WRITE DATA 1024-byte sector R=102, N=3, then read back to verify both halves
+    wr_payload = bytes([(0xF0 - i * 5) & 0xFF for i in range(1024)])
+    await write_dma_cnt(dut, 1023)
+    await send_cmd(dut, [0x65, 0x00, 1, 0, 102, 3, 105, 0x2A, 0xFF])
+    wr_idx = 0
+    for _ in range(20000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value) and wr_idx < 1024:
+            dut.host_wdata.value = wr_payload[wr_idx]
+            dut.dma_wr.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_wr.value = 0
+            wr_idx += 1
+        if int(dut.fdc_int.value):
+            break
+        await RisingEdge(dut.clk)
+    assert wr_idx == 1024
+    res = await read_result(dut, 7)
+    assert res == [0x00, 0x00, 0x00, 1, 0, 103, 3], f"Unexpected 1024B WRITE result: {res}"
+    await clear_irq(dut)
+
+    await write_dma_cnt(dut, 1023)
+    await send_cmd(dut, [0x66, 0x00, 1, 0, 102, 3, 105, 0x2A, 0xFF])
+    rb_1024 = bytearray()
+    for _ in range(20000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            rb_1024.append(int(dut.dma_rdata.value))
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+        if int(dut.fdc_int.value):
+            break
+        await RisingEdge(dut.clk)
+    await read_result(dut, 7)
+    assert bytes(rb_1024) == wr_payload, "1024-byte WRITE/READ round-trip mismatch"
+    await clear_irq(dut)
+
+    # 4) Track 2: wrong cylinder ID -> ND + WC (ST1=0x04, ST2=0x10); exact id_c=99, N=1 -> 256 B OK
+    await seek_and_wait(2)
+    await write_dma_cnt(dut, 255)
+    await send_cmd(dut, [0x66, 0x00, 2, 0, 5, 1, 5, 0x2A, 0xFF])
+    await run_with_sd()
+    res = await read_result(dut, 7)
+    assert res[0] == 0x40 and res[1] == 0x04 and res[2] == 0x10, f"Expected ND+WC, got {res}"
+    await clear_irq(dut)
+
+    await write_dma_cnt(dut, 255)
+    await send_cmd(dut, [0x66, 0x00, 99, 0, 5, 1, 5, 0x2A, 0xFF])
+    got_256 = bytearray()
+    for _ in range(15000):
+        await service_sd_once(dut, disks)
+        if int(dut.fdc_drq.value):
+            got_256.append(int(dut.dma_rdata.value))
+            dut.dma_rd.value = 1
+            await RisingEdge(dut.clk)
+            dut.dma_rd.value = 0
+        if int(dut.fdc_int.value):
+            break
+        await RisingEdge(dut.clk)
+    res = await read_result(dut, 7)
+    assert res[0] == 0x00 and bytes(got_256) == sec_t2_c99
+    await clear_irq(dut)
+
+    # 5) Track 3 (empty): READ ID returns Missing Address Mark (ST1=0x05)
+    await seek_and_wait(3)
+    await send_cmd(dut, [0x4A, 0x00])
+    await run_with_sd()
+    res = await read_result(dut, 7)
+    assert res[0] == 0x40 and res[1] == 0x05, f"Expected ND|MA on empty track, got {res}"
+    await clear_irq(dut)
+
+

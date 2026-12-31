@@ -1712,3 +1712,114 @@ def test_cart_128k_multi_eprom_and_cli_options(tmp_path):
         assert exp in res.stdout, res.stdout
 
 
+def test_imd_mixed_1024b_flight_sim_layout(tmp_path):
+    """End-to-end Vmindset_top test for a mixed-sector .IMD floppy (Flight Simulator layout:
+    Track 0 512 B R=1, Track 1 5x 1024 B R=101..105): verifies MINDIMD1 decoding, READ ID,
+    and 80186 DMA1 READ DATA of a full 1024-byte (N=3) sector."""
+    # Build minimal .IMD image: header + Track 0 (1x 512B R=1) + Track 1 (5x 1024B R=101..105)
+    imd = bytearray(b"IMD 1.18: Mindset mixed-sector test\r\n\x1a")
+    # Track 0: mode=5 (250kbps MFM), cyl=0, head=0, nsec=1, ssize=2 (512B), smap=[1]
+    imd += bytes([5, 0, 0, 1, 2, 1, 2, 0xE5])  # compressed 512B of 0xE5
+    # Track 1: mode=5, cyl=1, head=0, nsec=5, ssize=3 (1024B), smap=[101,102,103,104,105]
+    imd += bytes([5, 1, 0, 5, 3, 101, 102, 103, 104, 105])
+    sec101 = bytearray(1024)
+    struct.pack_into("<H", sec101, 0, 0x1024)     # first word of 1024-byte sector
+    struct.pack_into("<H", sec101, 1022, 0xF512)  # last word (in second 512-byte half!)
+    imd += bytes([1]) + sec101                    # normal data for R=101
+    for _ in range(4):
+        imd += bytes([2, 0x55])                   # compressed data for R=102..105
+    imd_path = tmp_path / "fs_mixed.imd"
+    imd_path.write_bytes(imd)
+
+    # Mini BIOS: SEEK cyl 1 -> READ ID (report R,N to 0x9090) -> DMA1 READ DATA 1024B R=101,N=3
+    # into 0000:2000 -> report [2000] to 0x9092, [23FE] to 0x9094, ST0/ST1 to 0x9096 -> HLT.
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray([0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x10])
+
+    def out16(port: int, val: int):
+        code.extend(bytes([0xBA]) + struct.pack("<H", port))
+        code.extend(bytes([0xB8]) + struct.pack("<H", val))
+        code.append(0xEF)
+
+    def fdc_wr(val: int):
+        w = len(code)
+        code.extend(bytes([0xBA, 0x60, 0x80, 0xEC, 0x24, 0xC0, 0x3C, 0x80]))
+        code.extend(bytes([0x75, (w - (len(code) + 2)) & 0xFF]))
+        code.extend(bytes([0xBA, 0x62, 0x80, 0xB0, val & 0xFF, 0xEE]))
+
+    def fdc_rd_al():
+        w = len(code)
+        code.extend(bytes([0xBA, 0x60, 0x80, 0xEC, 0x24, 0xC0, 0x3C, 0xC0]))
+        code.extend(bytes([0x75, (w - (len(code) + 2)) & 0xFF]))
+        code.extend(bytes([0xBA, 0x62, 0x80, 0xEC]))
+
+    # Motor ON drive 0, SEEK cyl 1, poll SIS until [0x20, 0x01]
+    out16(0x8050, 0x0002)
+    for b in (0x0F, 0x00, 0x01):
+        fdc_wr(b)
+    w_seek = len(code)
+    fdc_wr(0x08)
+    fdc_rd_al()  # ST0
+    code.extend(bytes([0x88, 0xC3]))  # mov bl, al
+    code.extend(bytes([0x3C, 0x80, 0x74, (w_seek - (len(code) + 4)) & 0xFF]))  # if 0x80 retry
+    fdc_rd_al()  # PCN
+
+    # READ ID on Track 1 -> read 7 bytes, save R (byte 5) in BL and N (byte 6) in BH -> out 0x9090
+    for b in (0x4A, 0x00):
+        fdc_wr(b)
+    for i in range(7):
+        fdc_rd_al()
+        if i == 5:
+            code.extend(bytes([0x88, 0xC3]))  # mov bl, al
+        elif i == 6:
+            code.extend(bytes([0x88, 0xC7]))  # mov bh, al
+    code.extend(bytes([0x89, 0xD8, 0xBA, 0x90, 0x90, 0xEF]))  # out 0x9090, {N, R}
+
+    # Arm DMA1 for 1024-byte READ DATA (0x8054 -> 0000:2000), TC=1023
+    out16(0x8058, 1023)
+    out16(0xFFD0, 0x8054)
+    out16(0xFFD2, 0x0000)
+    out16(0xFFD4, 0x2000)
+    out16(0xFFD6, 0x0000)
+    out16(0xFFD8, 1024)
+    out16(0xFFDA, 0xA246)  # MEM_DST inc, IO_SRC fixed, SRC_SYNC(01), CHG+ST, BYTE
+    for b in (0x66, 0x00, 1, 0, 101, 3, 105, 0x2A, 0xFF):
+        fdc_wr(b)
+    fdc_rd_al()  # ST0 -> BL
+    code.extend(bytes([0x88, 0xC3]))
+    fdc_rd_al()  # ST1 -> BH
+    code.extend(bytes([0x88, 0xC7]))
+    for _ in range(5):
+        fdc_rd_al()
+    code.extend(bytes([0xA1, 0x00, 0x20, 0xBA, 0x92, 0x90, 0xEF]))  # out 0x9092, [2000]
+    code.extend(bytes([0xA1, 0xFE, 0x23, 0xBA, 0x94, 0x90, 0xEF]))  # out 0x9094, [23FE]
+    code.extend(bytes([0x89, 0xD8, 0xBA, 0x96, 0x90, 0xEF]))        # out 0x9096, {ST1, ST0}
+    code.append(0xF4)
+
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "fs_mixed_bios.rom"
+    bios_path.write_bytes(rom)
+
+    res = subprocess.run(
+        [
+            str(SIM_BIN),
+            "--bios", str(bios_path),
+            "--floppy-a", str(imd_path),
+            "--log-io",
+            "--stop-on-hlt",
+            "--cycles", "150000",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "halted=1" in res.stdout, res.stdout
+    assert "mixed sectors (MINDIMD1)" in res.stdout, res.stdout
+    assert "IO WR [9090] = 0365" in res.stdout, res.stdout  # N=3, R=101 (0x65)
+    assert "IO WR [9092] = 1024" in res.stdout, res.stdout  # byte 0..1 of 1024B sector
+    assert "IO WR [9094] = F512" in res.stdout, res.stdout  # byte 1022..1023 (2nd 512B half!)
+    assert "IO WR [9096] = 0000" in res.stdout, res.stdout  # ST1=0, ST0=0
+
+
+

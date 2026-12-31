@@ -122,6 +122,7 @@ bool read_concat_files(const std::string &csv, std::vector<uint8_t> &out) {
 }
 
 const char *describe_floppy_geom(size_t sz) {
+    if ((sz & 511ULL) == 16ULL) return "mixed sectors (MINDIMD1)";
     switch (sz) {
         case 163840:  return "40x1x8 (160 KB SS)";
         case 184320:  return "40x1x9 (180 KB SS)";
@@ -153,11 +154,12 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     pos++; // skip 0x1A terminator
 
     struct SectorRec {
-        uint8_t cyl, head, sec;
+        uint8_t phys_cyl, phys_head;
+        uint8_t id_c, id_h, id_r, id_n;
         std::vector<uint8_t> data;
     };
     std::vector<SectorRec> sectors;
-    int max_data_cyl = 0, max_head = 0;
+    int max_data_cyl = 0, max_any_cyl = 0, max_head = 0, max_any_head = 0;
     int trk0_spt = 0, other_spt = 0;
     bool has_trk40_key = false;
 
@@ -177,9 +179,22 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         std::vector<uint8_t> smap(imd.begin() + static_cast<ptrdiff_t>(pos),
                                   imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
         pos += nsec;
-        if (has_cmap) { if (pos + nsec > imd.size()) break; pos += nsec; }
-        if (has_hmap) { if (pos + nsec > imd.size()) break; pos += nsec; }
+        std::vector<uint8_t> cmap, hmap;
+        if (has_cmap) {
+            if (pos + nsec > imd.size()) break;
+            cmap.assign(imd.begin() + static_cast<ptrdiff_t>(pos),
+                        imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
+            pos += nsec;
+        }
+        if (has_hmap) {
+            if (pos + nsec > imd.size()) break;
+            hmap.assign(imd.begin() + static_cast<ptrdiff_t>(pos),
+                        imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
+            pos += nsec;
+        }
 
+        if (nsec > 0 && cyl > max_any_cyl) max_any_cyl = cyl;
+        if (nsec > 0 && head > max_any_head) max_any_head = head;
         if (nsec >= 8 && cyl > max_data_cyl) max_data_cyl = cyl;
         if (nsec >= 8 && head > max_head) max_head = head;
         if (cyl == 0 && head == 0) {
@@ -209,7 +224,9 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
             } else {
                 break;
             }
-            sectors.push_back({cyl, head, smap[i], std::move(buf)});
+            uint8_t id_c = has_cmap ? cmap[i] : cyl;
+            uint8_t id_h = has_hmap ? hmap[i] : head;
+            sectors.push_back({cyl, head, id_c, id_h, smap[i], ssize, std::move(buf)});
         }
     }
 
@@ -221,28 +238,119 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     int spt = vyper_t0_10 ? 9 : ((other_spt > 0) ? other_spt : ((trk0_spt > 0) ? trk0_spt : 9));
     bool trk40_key_360k = (cyls == 40 && heads == 2 && spt == 9 && has_trk40_key);
 
+    // Check whether every sector fits the flat 512-byte layout (DOS, Vyper, Chess 7.0, GW-BASIC).
+    // If any sector has a non-512B size (N!=2), mismatched ID C/H, or out-of-range sector ID
+    // (e.g. Flight Simulator 2.1/2.12 1024-byte sectors R=101..105), pack into MINDIMD1 container.
+    bool needs_mixed = false;
+    for (const auto &s : sectors) {
+        if (trk40_key_360k && s.phys_cyl == 40 && s.phys_head < 2 && s.id_r == 0x90 &&
+            s.id_n == 2 && s.id_c == s.phys_cyl && s.id_h == s.phys_head) {
+            continue;
+        }
+        if (s.phys_cyl >= cyls || s.phys_head >= heads) continue; // ignore over-dumped empty/extra tracks
+        if (s.id_n != 2 || s.id_c != s.phys_cyl || s.id_h != s.phys_head) {
+            needs_mixed = true;
+            break;
+        }
+        uint8_t sec_id = s.id_r;
+        if ((sec_id & 0x80) && (sec_id & 0x7F) >= 1 && (sec_id & 0x7F) <= spt)
+            sec_id &= 0x7F;
+        size_t max_track_secs = (vyper_t0_10 && s.phys_cyl == 0 && s.phys_head == 0) ? 10ULL : static_cast<size_t>(spt);
+        bool ok_vyper12 = (vyper_t0_10 && s.phys_cyl == 0 && s.phys_head == 0 && s.id_r == 12);
+        if (!ok_vyper12 && (sec_id == 0 || static_cast<size_t>(sec_id) > max_track_secs)) {
+            needs_mixed = true;
+            break;
+        }
+    }
+
+    if (needs_mixed) {
+        // Pack into 512-byte-aligned MINDIMD1 mixed-sector container:
+        //   LBA 0: Header ("MINDIMD1", cyls, heads, num_tracks)
+        //   LBA 1..num_tracks: 1 x 512B track directory per physical track (up to 63 x 8B entries)
+        //   LBA (1+num_tracks)..: 512B-aligned sector payloads (1 blk for N<=2, 2 blks for N==3)
+        //   + 16-byte trailer ("MINDIMD1"...) so img_size[8:0] == 16 uniquely identifies MINDIMD1.
+        int m_cyls  = std::max(40, max_any_cyl + 1);
+        int m_heads = (max_any_head > 0) ? 2 : 1;
+        if (m_cyls > 84) m_cyls = 84;
+        size_t num_tracks = static_cast<size_t>(m_cyls) * static_cast<size_t>(m_heads);
+
+        std::vector<std::vector<const SectorRec *>> by_track(num_tracks);
+        for (const auto &s : sectors) {
+            if (s.phys_cyl < m_cyls && s.phys_head < m_heads && s.id_n <= 3) {
+                size_t ti = static_cast<size_t>(s.phys_cyl) * static_cast<size_t>(m_heads) +
+                            static_cast<size_t>(s.phys_head);
+                if (by_track[ti].size() < 63U)
+                    by_track[ti].push_back(&s);
+            }
+        }
+
+        size_t data_lba = 1ULL + num_tracks;
+        size_t total_data_blks = 0;
+        for (const auto &tv : by_track)
+            for (const SectorRec *sp : tv)
+                total_data_blks += (sp->id_n == 3) ? 2ULL : 1ULL;
+
+        size_t total_blks = data_lba + total_data_blks;
+        raw.assign(total_blks * 512ULL + 16ULL, 0x00);
+
+        // LBA 0 Header
+        static const char kMagic[8] = {'M','I','N','D','I','M','D','1'};
+        std::copy_n(kMagic, 8, raw.begin());
+        raw[8]  = static_cast<uint8_t>(m_cyls);
+        raw[9]  = static_cast<uint8_t>(m_heads);
+        raw[10] = static_cast<uint8_t>(num_tracks & 0xFFU);
+        raw[11] = static_cast<uint8_t>((num_tracks >> 8) & 0xFFU);
+
+        // Track directories + sector payloads
+        size_t cur_lba = data_lba;
+        for (size_t ti = 0; ti < num_tracks; ++ti) {
+            uint8_t *dir = &raw[(1ULL + ti) * 512ULL];
+            dir[0] = static_cast<uint8_t>(by_track[ti].size());
+            for (size_t i = 0; i < by_track[ti].size(); ++i) {
+                const SectorRec *sp = by_track[ti][i];
+                uint8_t *ent = dir + 8ULL + i * 8ULL;
+                ent[0] = sp->id_c;
+                ent[1] = sp->id_h;
+                ent[2] = sp->id_r;
+                ent[3] = sp->id_n;
+                ent[4] = static_cast<uint8_t>(cur_lba & 0xFFU);
+                ent[5] = static_cast<uint8_t>((cur_lba >> 8) & 0xFFU);
+                size_t blks = (sp->id_n == 3) ? 2ULL : 1ULL;
+                size_t copy_n = std::min<size_t>(sp->data.size(), blks * 512ULL);
+                std::copy_n(sp->data.begin(), copy_n, raw.begin() + static_cast<ptrdiff_t>(cur_lba * 512ULL));
+                cur_lba += blks;
+            }
+        }
+
+        // 16-byte trailer (img_size % 512 == 16)
+        std::copy_n(kMagic, 8, raw.begin() + static_cast<ptrdiff_t>(total_blks * 512ULL));
+        raw[total_blks * 512ULL + 8] = static_cast<uint8_t>(m_cyls);
+        raw[total_blks * 512ULL + 9] = static_cast<uint8_t>(m_heads);
+        return true;
+    }
+
     size_t total_secs = static_cast<size_t>(cyls) * static_cast<size_t>(heads) * static_cast<size_t>(spt)
                         + (vyper_t0_10 ? 1ULL : 0ULL)
                         + (trk40_key_360k ? 2ULL : 0ULL);
     raw.assign(total_secs * 512ULL, 0xF6);
 
     for (const auto &s : sectors) {
-        if (trk40_key_360k && s.cyl == 40 && s.head < 2 && s.sec == 0x90) {
-            size_t dst = (720ULL + static_cast<size_t>(s.head)) * 512ULL;
+        if (trk40_key_360k && s.phys_cyl == 40 && s.phys_head < 2 && s.id_r == 0x90) {
+            size_t dst = (720ULL + static_cast<size_t>(s.phys_head)) * 512ULL;
             if (dst < raw.size()) {
                 size_t n = std::min<size_t>(512ULL, std::min(s.data.size(), raw.size() - dst));
                 std::copy_n(s.data.begin(), n, raw.begin() + static_cast<ptrdiff_t>(dst));
             }
             continue;
         }
-        if (s.sec == 0 || s.cyl >= cyls || s.head >= heads) continue;
-        size_t track_idx = static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head);
-        uint8_t sec_id = s.sec;
+        if (s.id_r == 0 || s.phys_cyl >= cyls || s.phys_head >= heads) continue;
+        size_t track_idx = static_cast<size_t>(s.phys_cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.phys_head);
+        uint8_t sec_id = s.id_r;
         // High-bit copy-protection sector IDs (e.g. Odesta Chess 7.0 Track 0: 0x82, 0x83 -> slots 2, 3)
         if ((sec_id & 0x80) && (sec_id & 0x7F) >= 1 && (sec_id & 0x7F) <= spt)
             sec_id &= 0x7F;
         size_t max_track_secs = (vyper_t0_10 && track_idx == 0) ? 10ULL : static_cast<size_t>(spt);
-        size_t sec_ofs = (vyper_t0_10 && track_idx == 0 && s.sec == 12)
+        size_t sec_ofs = (vyper_t0_10 && track_idx == 0 && s.id_r == 12)
                          ? 9ULL
                          : static_cast<size_t>(sec_id - 1);
         if (sec_ofs >= max_track_secs) continue;

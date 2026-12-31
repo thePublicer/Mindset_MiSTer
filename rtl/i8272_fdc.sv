@@ -72,6 +72,7 @@ module i8272_fdc #(
     logic [4:0] drv_spt        [0:1];
     logic [1:0] drv_trk0_spt10;
     logic [1:0] drv_trk40_key;
+    logic [1:0] drv_mixed;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -85,6 +86,7 @@ module i8272_fdc #(
             drv_spt[1]     <= 5'd9;
             drv_trk0_spt10 <= 2'b00;
             drv_trk40_key  <= 2'b00;
+            drv_mixed      <= 2'b00;
         end else begin
             for (int d = 0; d < 2; d++) begin
                 if (img_mounted[d]) begin
@@ -93,11 +95,13 @@ module i8272_fdc #(
                         wp[d]             <= 1'b0;
                         drv_trk0_spt10[d] <= 1'b0;
                         drv_trk40_key[d]  <= 1'b0;
+                        drv_mixed[d]      <= 1'b0;
                     end else begin
                         mounted[d]        <= 1'b1;
                         wp[d]             <= img_readonly;
                         drv_trk0_spt10[d] <= 1'b0;
                         drv_trk40_key[d]  <= 1'b0;
+                        drv_mixed[d]      <= (img_size[8:0] == 9'd16);
                         case (img_size[31:0])
                             32'd163840: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd8;  end // 160 KB (40x1x8)
                             32'd184320: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9;  end // 180 KB (40x1x9)
@@ -194,22 +198,27 @@ module i8272_fdc #(
     // -------------------------------------------------------------------------
     // i8272A Controller State Machine
     // -------------------------------------------------------------------------
-    typedef enum logic [3:0] {
-        ST_IDLE          = 4'd0,
-        ST_CMD_ARG       = 4'd1,
-        ST_CMD_DISPATCH  = 4'd2,
-        ST_SD_RD_REQ     = 4'd3,
-        ST_SD_RD_WAIT    = 4'd4,
-        ST_EXEC_RD_PRE   = 4'd5,
-        ST_EXEC_RD_XFER  = 4'd6,
-        ST_EXEC_WR_XFER  = 4'd7,
-        ST_EXEC_WR_PAD   = 4'd8,
-        ST_SD_WR_REQ     = 4'd9,
-        ST_SD_WR_WAIT    = 4'd10,
-        ST_FMT_ID_XFER   = 4'd11,
-        ST_FMT_FILL      = 4'd12,
-        ST_RESULT        = 4'd13,
-        ST_ID_WAIT       = 4'd14
+    typedef enum logic [4:0] {
+        ST_IDLE          = 5'd0,
+        ST_CMD_ARG       = 5'd1,
+        ST_CMD_DISPATCH  = 5'd2,
+        ST_SD_RD_REQ     = 5'd3,
+        ST_SD_RD_WAIT    = 5'd4,
+        ST_EXEC_RD_PRE   = 5'd5,
+        ST_EXEC_RD_XFER  = 5'd6,
+        ST_EXEC_WR_XFER  = 5'd7,
+        ST_EXEC_WR_PAD   = 5'd8,
+        ST_SD_WR_REQ     = 5'd9,
+        ST_SD_WR_WAIT    = 5'd10,
+        ST_FMT_ID_XFER   = 5'd11,
+        ST_FMT_FILL      = 5'd12,
+        ST_RESULT        = 5'd13,
+        ST_ID_WAIT       = 5'd14,
+        ST_MIX_HDR_REQ   = 5'd15,
+        ST_MIX_HDR_WAIT  = 5'd16,
+        ST_MIX_DIR_REQ   = 5'd17,
+        ST_MIX_DIR_WAIT  = 5'd18,
+        ST_MIX_DIR_SCAN  = 5'd19
     } fdc_state_t;
 
     fdc_state_t  state;
@@ -273,6 +282,26 @@ module i8272_fdc #(
     logic        tc_latched;
     logic [31:0] active_lba;
     logic        sd_ack_seen;
+
+    // Mixed-sector container (MINDIMD1) & N=3 (1024-byte) multi-block state
+    logic [1:0]  mix_hdr_loaded;
+    logic [7:0]  mix_cyls [0:1];
+    logic [1:0]  mix_heads [0:1];
+    logic [5:0]  mix_rot_idx [0:1];
+    logic [1:0]  mix_cmd_op;       // 0=READ ID, 1=READ DATA, 2=WRITE DATA
+    logic [7:0]  mix_hdr_cyls_r;
+    logic [1:0]  mix_hdr_heads_r;
+    logic [7:0]  mix_nsec;
+    logic [5:0]  mix_idx;
+    logic [2:0]  mix_field;
+    logic        mix_scan_phase;   // 0=read nsec at [0], 1=scan 6-byte entry fields
+    logic        mix_scan_wait;
+    logic        mix_saw_wc;
+    logic [7:0]  ent_c, ent_h, ent_r, ent_n;
+    logic [7:0]  ent_lba_lo;
+    logic [31:0] mix_data_lba;
+    logic        sub_blk;          // 0..sub_blks (0..1 for 1024-byte N=3 sectors)
+    logic        sub_blks;
 
     // Helper: expected parameter count for i8272A command
     function automatic logic [3:0] cmd_arg_count(input logic [4:0] op5);
@@ -368,7 +397,9 @@ module i8272_fdc #(
         buf_wr_addr = 9'd0;
         buf_wr_data = 8'h00;
 
-        if ((state == ST_SD_RD_REQ || state == ST_SD_RD_WAIT) && sd_buff_wr) begin
+        if ((state == ST_SD_RD_REQ || state == ST_SD_RD_WAIT ||
+             state == ST_MIX_HDR_REQ || state == ST_MIX_HDR_WAIT ||
+             state == ST_MIX_DIR_REQ || state == ST_MIX_DIR_WAIT) && sd_buff_wr) begin
             buf_wr_en   = 1'b1;
             buf_wr_addr = sd_buff_addr;
             buf_wr_data = sd_buff_dout;
@@ -387,7 +418,11 @@ module i8272_fdc #(
         end
     end
 
-    assign buf_rd_addr = byte_idx[8:0];
+    logic [8:0] mix_scan_addr;
+    assign mix_scan_addr = mix_scan_phase
+                         ? ({mix_idx, 3'd0} + 9'd8 + {6'd0, mix_field})
+                         : 9'd0;
+    assign buf_rd_addr   = (state == ST_MIX_DIR_SCAN) ? mix_scan_addr : byte_idx[8:0];
 
     // MSR & Data readback muxes
     logic msr_rqm, msr_dio, msr_ndm, msr_cb;
@@ -486,6 +521,30 @@ module i8272_fdc #(
             sd_rd          <= 2'b00;
             sd_wr          <= 2'b00;
             sd_ack_seen    <= 1'b0;
+            mix_hdr_loaded <= 2'b00;
+            mix_cyls[0]    <= 8'd40;
+            mix_cyls[1]    <= 8'd40;
+            mix_heads[0]   <= 2'd2;
+            mix_heads[1]   <= 2'd2;
+            mix_rot_idx[0] <= 6'd0;
+            mix_rot_idx[1] <= 6'd0;
+            mix_cmd_op     <= 2'd0;
+            mix_hdr_cyls_r <= 8'd40;
+            mix_hdr_heads_r<= 2'd2;
+            mix_nsec       <= 8'd0;
+            mix_idx        <= 6'd0;
+            mix_field      <= 3'd0;
+            mix_scan_phase <= 1'b0;
+            mix_scan_wait  <= 1'b0;
+            mix_saw_wc     <= 1'b0;
+            ent_c          <= 8'd0;
+            ent_h          <= 8'd0;
+            ent_r          <= 8'd0;
+            ent_n          <= 8'd0;
+            ent_lba_lo     <= 8'd0;
+            mix_data_lba   <= 32'd0;
+            sub_blk        <= 1'b0;
+            sub_blks       <= 1'b0;
         end else if (sw_reset) begin
             // Software reset via 0x8050 bit 2: drop INTRQ and schedule 4 drive-ready
             // polling interrupts after ~100 us (matches i8272A / MAME upd765.cpp)
@@ -505,7 +564,16 @@ module i8272_fdc #(
             sd_wr          <= 2'b00;
             sd_ack_seen    <= 1'b0;
             tc_latched     <= 1'b0;
+            sub_blk        <= 1'b0;
+            sub_blks       <= 1'b0;
         end else begin
+            // Invalidate cached MINDIMD1 header when a drive image is mounted/swapped
+            for (int d = 0; d < 2; d++) begin
+                if (img_mounted[d]) begin
+                    mix_hdr_loaded[d] <= 1'b0;
+                    mix_rot_idx[d]    <= 6'd0;
+                end
+            end
             // Background timers: reset drive-ready polling & RECALIBRATE/SEEK completion
             if (reset_irq_cnt != 16'd0) begin
                 if (reset_irq_cnt == 16'd1) begin
@@ -665,23 +733,34 @@ module i8272_fdc #(
                         5'h0A: begin
                             logic on_t40_key;
                             on_t40_key = t40_key && (pcn[us] == 8'd40);
-                            if (!drv_ok || (!on_t40_key && (pcn[us] >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
-                                res_bytes[0] <= {2'b01, 3'b000, hd, us};
-                                res_bytes[1] <= 8'h05; // ND | MA
-                                res_bytes[2] <= 8'h00;
+                            if (drv_ok && drv_mixed[us[0]]) begin
+                                cur_us     <= us;
+                                cur_hd     <= hd;
+                                cur_c      <= pcn[us];
+                                cur_h      <= {7'd0, hd};
+                                cur_r      <= 8'd1;
+                                cur_n      <= 8'd2;
+                                mix_cmd_op <= 2'd0;
+                                state      <= mix_hdr_loaded[us[0]] ? ST_MIX_DIR_REQ : ST_MIX_HDR_REQ;
                             end else begin
-                                res_bytes[0] <= {2'b00, 3'b000, hd, us};
-                                res_bytes[1] <= 8'h00;
-                                res_bytes[2] <= 8'h00;
+                                if (!drv_ok || (!on_t40_key && (pcn[us] >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
+                                    res_bytes[0] <= {2'b01, 3'b000, hd, us};
+                                    res_bytes[1] <= 8'h05; // ND | MA
+                                    res_bytes[2] <= 8'h00;
+                                end else begin
+                                    res_bytes[0] <= {2'b00, 3'b000, hd, us};
+                                    res_bytes[1] <= 8'h00;
+                                    res_bytes[2] <= 8'h00;
+                                end
+                                res_bytes[3] <= pcn[us];
+                                res_bytes[4] <= {7'd0, hd};
+                                res_bytes[5] <= on_t40_key ? 8'h90 : 8'd1;
+                                res_bytes[6] <= 8'd2;
+                                res_idx      <= 3'd0;
+                                res_total    <= 3'd7;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
                             end
-                            res_bytes[3] <= pcn[us];
-                            res_bytes[4] <= {7'd0, hd};
-                            res_bytes[5] <= on_t40_key ? 8'h90 : 8'd1;
-                            res_bytes[6] <= 8'd2;
-                            res_idx      <= 3'd0;
-                            res_total    <= 3'd7;
-                            id_delay_cnt <= 16'(ID_DELAY_CLKS);
-                            state        <= ST_ID_WAIT;
                         end
 
                         // READ DATA (0x06) / READ DELETED DATA (0x0C)
@@ -695,6 +774,8 @@ module i8272_fdc #(
                             cur_n      <= cmd_args[4];
                             cur_eot    <= cmd_args[5];
                             tc_latched <= 1'b0;
+                            sub_blk    <= 1'b0;
+                            sub_blks   <= (cmd_args[4] == 8'd3) ? 1'b1 : 1'b0;
                             case (cmd_args[4])
                                 8'd0:    sec_len <= 10'd128;
                                 8'd1:    sec_len <= 10'd256;
@@ -713,6 +794,9 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
+                            end else if (drv_mixed[us[0]]) begin
+                                mix_cmd_op <= 2'd1;
+                                state      <= mix_hdr_loaded[us[0]] ? ST_MIX_DIR_REQ : ST_MIX_HDR_REQ;
                             end else if ((cmd_args[1] != pcn[us]) ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
                                                        c_cnt, h_cnt, s_cnt, t0_s10, t40_key)) begin
@@ -745,6 +829,8 @@ module i8272_fdc #(
                             is_format_wr <= 1'b0;
                             tc_latched   <= 1'b0;
                             byte_idx     <= 10'd0;
+                            sub_blk      <= 1'b0;
+                            sub_blks     <= (cmd_args[4] == 8'd3) ? 1'b1 : 1'b0;
                             case (cmd_args[4])
                                 8'd0:    sec_len <= 10'd128;
                                 8'd1:    sec_len <= 10'd256;
@@ -775,6 +861,9 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
+                            end else if (drv_mixed[us[0]]) begin
+                                mix_cmd_op <= 2'd2;
+                                state      <= mix_hdr_loaded[us[0]] ? ST_MIX_DIR_REQ : ST_MIX_HDR_REQ;
                             end else if ((cmd_args[1] != pcn[us]) ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
                                                        c_cnt, h_cnt, s_cnt, t0_s10, t40_key)) begin
@@ -865,7 +954,7 @@ module i8272_fdc #(
                 // SD Sector Read Handshake (512 bytes into sec_buf)
                 // -------------------------------------------------------------
                 ST_SD_RD_REQ: begin
-                    active_lba  <= calc_lba;
+                    active_lba  <= drv_mixed[cur_us[0]] ? (mix_data_lba + {31'd0, sub_blk}) : calc_lba;
                     sd_rd       <= cur_us[0] ? 2'b10 : 2'b01;
                     sd_ack_seen <= 1'b0;
                     state       <= ST_SD_RD_WAIT;
@@ -900,19 +989,27 @@ module i8272_fdc #(
                         hit_tc    = tc_latched || tc_pulse;
                         last_byte = ((byte_idx + 10'd1) >= sec_len);
 
-                        if (hit_tc || last_byte) begin
+                        if (!hit_tc && last_byte && (sub_blk < sub_blks)) begin
+                            // Second 512-byte half of a 1024-byte (N=3) sector
+                            sub_blk <= 1'b1;
+                            state   <= ST_SD_RD_REQ;
+                        end else if (hit_tc || last_byte) begin
                             // Advance C/H/R at end of sector (matching i8272A / MAME upd765.cpp:
                             // increment R whenever R != EOT, even when R > EOT, and wrap on R == EOT)
                             logic [7:0] next_c, next_h, next_r;
+                            logic [1:0] cur_heads;
                             logic       hit_eot_no_tc;
                             logic       next_valid;
                             hit_eot_no_tc = 1'b0;
+                            cur_heads = drv_mixed[cur_us[0]]
+                                      ? mix_heads[cur_us[0]]
+                                      : (cur_us[0] ? drv_heads[1] : drv_heads[0]);
 
                             if (cur_r != cur_eot) begin
                                 next_c = cur_c;
                                 next_h = cur_h;
                                 next_r = cur_r + 8'd1;
-                            end else if (cmd_mt && (cur_h == 8'd0) && ((cur_us[0] ? drv_heads[1] : drv_heads[0]) == 2'd2)) begin
+                            end else if (cmd_mt && (cur_h == 8'd0) && (cur_heads == 2'd2)) begin
                                 next_c = cur_c;
                                 next_h = 8'd1;
                                 next_r = 8'd1;
@@ -929,9 +1026,10 @@ module i8272_fdc #(
                                 end
                             end
 
-                            cur_c <= next_c;
-                            cur_h <= next_h;
-                            cur_r <= next_r;
+                            cur_c   <= next_c;
+                            cur_h   <= next_h;
+                            cur_r   <= next_r;
+                            sub_blk <= 1'b0;
 
                             next_valid = is_sec_valid(
                                 next_c, next_h, next_r,
@@ -954,6 +1052,10 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
+                            end else if (drv_mixed[cur_us[0]]) begin
+                                // Multi-sector read on mixed-sector disk: look up next sector ID
+                                mix_cmd_op <= 2'd1;
+                                state      <= ST_MIX_DIR_REQ;
                             end else if (!next_valid) begin
                                 res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
                                 res_bytes[1] <= 8'h04; // ND
@@ -1048,7 +1150,7 @@ module i8272_fdc #(
                 // SD Sector Write Handshake (commit 512 bytes from sec_buf)
                 // -------------------------------------------------------------
                 ST_SD_WR_REQ: begin
-                    active_lba  <= calc_lba;
+                    active_lba  <= drv_mixed[cur_us[0]] ? (mix_data_lba + {31'd0, sub_blk}) : calc_lba;
                     sd_wr       <= cur_us[0] ? 2'b10 : 2'b01;
                     sd_ack_seen <= 1'b0;
                     state       <= ST_SD_WR_WAIT;
@@ -1078,18 +1180,27 @@ module i8272_fdc #(
                                 fmt_idx <= fmt_idx + 8'd1;
                                 state   <= ST_FMT_ID_XFER;
                             end
+                        end else if (!tc_latched && (sub_blk < sub_blks)) begin
+                            // Second 512-byte half of a 1024-byte (N=3) write
+                            sub_blk  <= 1'b1;
+                            byte_idx <= 10'd0;
+                            state    <= ST_EXEC_WR_XFER;
                         end else begin
                             // Advance C/H/R after WRITE DATA sector commit (matching i8272A / MAME upd765.cpp)
                             logic [7:0] next_c, next_h, next_r;
+                            logic [1:0] cur_heads;
                             logic       hit_eot_no_tc;
                             logic       next_valid;
                             hit_eot_no_tc = 1'b0;
+                            cur_heads = drv_mixed[cur_us[0]]
+                                      ? mix_heads[cur_us[0]]
+                                      : (cur_us[0] ? drv_heads[1] : drv_heads[0]);
 
                             if (cur_r != cur_eot) begin
                                 next_c = cur_c;
                                 next_h = cur_h;
                                 next_r = cur_r + 8'd1;
-                            end else if (cmd_mt && (cur_h == 8'd0) && ((cur_us[0] ? drv_heads[1] : drv_heads[0]) == 2'd2)) begin
+                            end else if (cmd_mt && (cur_h == 8'd0) && (cur_heads == 2'd2)) begin
                                 next_c = cur_c;
                                 next_h = 8'd1;
                                 next_r = 8'd1;
@@ -1106,9 +1217,10 @@ module i8272_fdc #(
                                 end
                             end
 
-                            cur_c <= next_c;
-                            cur_h <= next_h;
-                            cur_r <= next_r;
+                            cur_c   <= next_c;
+                            cur_h   <= next_h;
+                            cur_r   <= next_r;
+                            sub_blk <= 1'b0;
 
                             next_valid = is_sec_valid(
                                 next_c, next_h, next_r,
@@ -1131,6 +1243,9 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
+                            end else if (drv_mixed[cur_us[0]]) begin
+                                mix_cmd_op <= 2'd2;
+                                state      <= ST_MIX_DIR_REQ;
                             end else if (!next_valid) begin
                                 res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
                                 res_bytes[1] <= 8'h04; // ND
@@ -1147,6 +1262,187 @@ module i8272_fdc #(
                                 byte_idx <= 10'd0;
                                 state    <= ST_EXEC_WR_XFER;
                             end
+                        end
+                    end
+                end
+
+                // -------------------------------------------------------------
+                // Mixed-Sector Container (MINDIMD1) Header & Track Directory
+                //   LBA 0: [8]=cyls, [9]=heads
+                //   LBA 1 + pcn*heads + hd: [0]=nsec, [8+i*8..+5]={C,H,R,N,lba_lo,lba_hi}
+                // -------------------------------------------------------------
+                ST_MIX_HDR_REQ: begin
+                    active_lba      <= 32'd0;
+                    sd_rd           <= cur_us[0] ? 2'b10 : 2'b01;
+                    sd_ack_seen     <= 1'b0;
+                    mix_hdr_cyls_r  <= 8'd40;
+                    mix_hdr_heads_r <= 2'd2;
+                    state           <= ST_MIX_HDR_WAIT;
+                end
+
+                ST_MIX_HDR_WAIT: begin
+                    logic ack_cur;
+                    ack_cur = cur_us[0] ? sd_ack[1] : sd_ack[0];
+                    if (sd_buff_wr) begin
+                        if (sd_buff_addr == 9'd8)
+                            mix_hdr_cyls_r <= sd_buff_dout;
+                        else if (sd_buff_addr == 9'd9)
+                            mix_hdr_heads_r <= (sd_buff_dout[1:0] == 2'd0) ? 2'd1 : sd_buff_dout[1:0];
+                    end
+                    if (ack_cur) begin
+                        sd_rd       <= 2'b00;
+                        sd_ack_seen <= 1'b1;
+                    end else if (sd_ack_seen) begin
+                        mix_cyls[cur_us[0]]       <= (mix_hdr_cyls_r == 8'd0) ? 8'd40 : mix_hdr_cyls_r;
+                        mix_heads[cur_us[0]]      <= mix_hdr_heads_r;
+                        mix_hdr_loaded[cur_us[0]] <= 1'b1;
+                        state                     <= ST_MIX_DIR_REQ;
+                    end
+                end
+
+                ST_MIX_DIR_REQ: begin
+                    logic [7:0]  m_cyls;
+                    logic [1:0]  m_heads;
+                    logic        phys_hd;
+                    logic [15:0] trk_lba;
+                    m_cyls  = mix_cyls[cur_us[0]];
+                    m_heads = mix_heads[cur_us[0]];
+                    phys_hd = cur_hd | ((mix_cmd_op != 2'd0) && cmd_mt && cur_h[0]);
+                    if ((pcn[cur_us] >= m_cyls) || ({1'b0, phys_hd} >= m_heads)) begin
+                        // Track out of range -> Missing Address Mark (ND | MA)
+                        res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
+                        res_bytes[1] <= 8'h05;
+                        res_bytes[2] <= 8'h00;
+                        res_bytes[3] <= cur_c;
+                        res_bytes[4] <= cur_h;
+                        res_bytes[5] <= cur_r;
+                        res_bytes[6] <= cur_n;
+                        res_idx      <= 3'd0;
+                        res_total    <= 3'd7;
+                        id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                        state        <= ST_ID_WAIT;
+                    end else begin
+                        trk_lba = 16'd1 + ((m_heads == 2'd2)
+                                           ? {7'd0, pcn[cur_us], phys_hd}
+                                           : {8'd0, pcn[cur_us]});
+                        active_lba  <= {16'd0, trk_lba};
+                        sd_rd       <= cur_us[0] ? 2'b10 : 2'b01;
+                        sd_ack_seen <= 1'b0;
+                        state       <= ST_MIX_DIR_WAIT;
+                    end
+                end
+
+                ST_MIX_DIR_WAIT: begin
+                    logic ack_cur;
+                    ack_cur = cur_us[0] ? sd_ack[1] : sd_ack[0];
+                    if (ack_cur) begin
+                        sd_rd       <= 2'b00;
+                        sd_ack_seen <= 1'b1;
+                    end else if (sd_ack_seen) begin
+                        mix_scan_phase <= 1'b0;
+                        mix_scan_wait  <= 1'b0;
+                        mix_idx        <= 6'd0;
+                        mix_field      <= 3'd0;
+                        mix_saw_wc     <= 1'b0;
+                        state          <= ST_MIX_DIR_SCAN;
+                    end
+                end
+
+                ST_MIX_DIR_SCAN: begin
+                    if (!mix_scan_wait) begin
+                        // 1-cycle BRAM read latency for buf_rd_addr -> buf_rd_q
+                        mix_scan_wait <= 1'b1;
+                    end else begin
+                        mix_scan_wait <= 1'b0;
+                        if (!mix_scan_phase) begin
+                            // Byte 0 of track directory = nsec (0..63)
+                            logic [7:0] nsec_clamped;
+                            nsec_clamped = (buf_rd_q > 8'd63) ? 8'd63 : buf_rd_q;
+                            mix_nsec     <= nsec_clamped;
+                            if (nsec_clamped == 8'd0) begin
+                                // Empty track -> Missing Address Mark (ND | MA)
+                                res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
+                                res_bytes[1] <= 8'h05;
+                                res_bytes[2] <= 8'h00;
+                                res_bytes[3] <= cur_c;
+                                res_bytes[4] <= cur_h;
+                                res_bytes[5] <= cur_r;
+                                res_bytes[6] <= cur_n;
+                                res_idx      <= 3'd0;
+                                res_total    <= 3'd7;
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_ID_WAIT;
+                            end else if (mix_cmd_op == 2'd0) begin
+                                // READ ID: return next sector in recorded track order
+                                logic [5:0] cur_rot;
+                                logic [5:0] pick_idx;
+                                cur_rot  = mix_rot_idx[cur_us[0]];
+                                pick_idx = ({2'd0, cur_rot} >= nsec_clamped) ? 6'd0 : cur_rot;
+                                mix_idx  <= pick_idx;
+                                mix_rot_idx[cur_us[0]] <= (({2'd0, pick_idx} + 8'd1) >= nsec_clamped)
+                                                          ? 6'd0 : (pick_idx + 6'd1);
+                                mix_field      <= 3'd0;
+                                mix_scan_phase <= 1'b1;
+                            end else begin
+                                // READ DATA / WRITE DATA: scan entries 0..nsec-1
+                                mix_idx        <= 6'd0;
+                                mix_field      <= 3'd0;
+                                mix_scan_phase <= 1'b1;
+                            end
+                        end else begin
+                            // Read 6-byte entry fields: 0=C, 1=H, 2=R, 3=N, 4=lba_lo, 5=lba_hi
+                            case (mix_field)
+                                3'd0: begin ent_c      <= buf_rd_q; mix_field <= 3'd1; end
+                                3'd1: begin ent_h      <= buf_rd_q; mix_field <= 3'd2; end
+                                3'd2: begin ent_r      <= buf_rd_q; mix_field <= 3'd3; end
+                                3'd3: begin ent_n      <= buf_rd_q; mix_field <= 3'd4; end
+                                3'd4: begin ent_lba_lo <= buf_rd_q; mix_field <= 3'd5; end
+                                default: begin
+                                    if (mix_cmd_op == 2'd0) begin
+                                        // READ ID result
+                                        res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                                        res_bytes[1] <= 8'h00;
+                                        res_bytes[2] <= 8'h00;
+                                        res_bytes[3] <= ent_c;
+                                        res_bytes[4] <= ent_h;
+                                        res_bytes[5] <= ent_r;
+                                        res_bytes[6] <= ent_n;
+                                        res_idx      <= 3'd0;
+                                        res_total    <= 3'd7;
+                                        id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                        state        <= ST_ID_WAIT;
+                                    end else if ((ent_c == cur_c) && (ent_h == cur_h) &&
+                                                 (ent_r == cur_r) && (ent_n == cur_n)) begin
+                                        // Exact (C, H, R, N) match!
+                                        mix_data_lba <= {16'd0, buf_rd_q, ent_lba_lo};
+                                        sub_blk      <= 1'b0;
+                                        sub_blks     <= (cur_n == 8'd3) ? 1'b1 : 1'b0;
+                                        byte_idx     <= 10'd0;
+                                        state        <= (mix_cmd_op == 2'd1) ? ST_SD_RD_REQ : ST_EXEC_WR_XFER;
+                                    end else begin
+                                        logic wc_now;
+                                        wc_now = mix_saw_wc || (ent_c != cur_c);
+                                        mix_saw_wc <= wc_now;
+                                        if (({2'd0, mix_idx} + 8'd1) >= mix_nsec) begin
+                                            // Sector not found on track -> ND (plus WC if wrong cyl seen)
+                                            res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
+                                            res_bytes[1] <= 8'h04;
+                                            res_bytes[2] <= wc_now ? 8'h10 : 8'h00;
+                                            res_bytes[3] <= cur_c;
+                                            res_bytes[4] <= cur_h;
+                                            res_bytes[5] <= cur_r;
+                                            res_bytes[6] <= cur_n;
+                                            res_idx      <= 3'd0;
+                                            res_total    <= 3'd7;
+                                            id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                            state        <= ST_ID_WAIT;
+                                        end else begin
+                                            mix_idx   <= mix_idx + 6'd1;
+                                            mix_field <= 3'd0;
+                                        end
+                                    end
+                                end
+                            endcase
                         end
                     end
                 end
