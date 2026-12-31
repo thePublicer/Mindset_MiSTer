@@ -1149,6 +1149,10 @@ int main(int argc, char **argv) {
     top.cart_nv_rd_en = 0;
     top.cart_nv_rd_sel = 0;
     top.cart_nv_rd_addr = 0;
+    top.bk_nv_wr = 0;
+    top.bk_nv_sel = 0;
+    top.bk_nv_addr = 0;
+    top.bk_nv_wdata = 0;
     top.ext_ram_rdata = 0;
     top.ext_ram_ack = 0;
     if (sys_nvram_en) {

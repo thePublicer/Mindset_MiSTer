@@ -1,0 +1,10 @@
+include tests/common.mk
+
+VERILOG_SOURCES := $(RTL_DIR)/mindset_nvram_sd.sv
+TOPLEVEL := mindset_nvram_sd
+MODULE := test_nvram_sd
+EXTRA_ARGS := -Wall -GAUTOSAVE_DELAY_CLKS=32
+SIM_BUILD := tests/sim_build_nvram
+COCOTB_RESULTS_FILE := tests/results_nvram.xml
+
+include $(COCOTB_MAKEFILES)/Makefile.sim

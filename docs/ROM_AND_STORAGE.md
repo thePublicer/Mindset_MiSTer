@@ -52,6 +52,8 @@ open("boot.rom", "wb").write(out)
 
 - **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
 - **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
+- **Mount NVRAM Image:** (`SAV` / `NVR` on `VD3`: 512 B or 32 B for System MCU 32-byte NVRAM; 4,608 B adds Cart 1 4 KB hybrid NVRAM; 8,704 B adds Cart 1 + Cart 2 4 KB hybrid NVRAM; auto-loads on mount)
+- **Save NVRAM:** (appears when an NVRAM image is mounted on `VD3`) writes current NVRAM back to SD
 - **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images up to 128 KB, e.g. Mindset Hard Disk BIOS v1.02 or Video Titler v1.06)
 - **Hardware** *(optional expansion modules default to Disabled; System NVRAM defaults to Battery / Auto-Boot)*:
   - Machine Profile (`Auto (by BIOS)` / `M1001 (256K/32K)` / `Mindset II (512K/128K)` / `512K RAM / 32K VRAM`) — auto-selects 512 KB RAM / 128 KB VRAM for 64 KB BIOSes or 256 KB / 32 KB for 32 KB BIOSes unless overridden
@@ -62,6 +64,7 @@ open("boot.rom", "wb").write(out)
   - Cart 1 NVRAM (`Disabled` / `Enabled`)
   - Cart 2 NVRAM (`Disabled` / `Enabled`)
   - System NVRAM (`Battery (Auto-Boot)` / `Power Fail`) — syncs live MiSTer `hps_io` RTC and skips the red `Power Fail` halt on cold boot
+  - NVRAM Autosave (`Off` / `On`) — debounces (~2 s) and automatically writes changes to System Config bytes (`0x09–0x1F`) or Cart 1/2 hybrid NVRAM to the mounted `VD3` image (ignores ticking RTC bytes `0x00–0x08`)
 - **Audio & Video**: Aspect ratio (`Original 4:3`, `Full Screen`, `Custom`), Integer Scaling (`video_freak`), Scanlines (`None`/`25%`/`50%`/`75%`), Stereo Mix (`None`/`25%`/`50%`/`100%`), On-Board Beeper (`Enabled`/`Muted`), Gamma Correction (`video_mixer`)
 
 ## Hard Disk Images (`C:`)

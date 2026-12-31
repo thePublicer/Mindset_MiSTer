@@ -183,12 +183,13 @@ define check_xml
 	@$(PYTHON) -c "import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); fails = root.findall('.//failure') + root.findall('.//error'); sys.exit(1 if fails else 0)" $(1)
 endef
 
-.PHONY: all lint sim test test-native test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-sasi test-ddram test-cpu test-frame clean
+.PHONY: all lint sim test test-native test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-sasi test-ddram test-nvram test-cpu test-frame clean
 
 all: lint sim
 
 lint:
 	$(VERILATOR) --lint-only -Wall -Wno-GENUNNAMED -I$(RTL_DIR) $(RTL_DIR)/mindset_ddram.sv
+	$(VERILATOR) --lint-only -Wall -Wno-GENUNNAMED -I$(RTL_DIR) $(RTL_DIR)/mindset_nvram_sd.sv
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module mindset_top $(CORE_SRCS)
 	$(VERILATOR) --lint-only $(VFLAGS) -GUSE_EXT_RAM="1'b1" --top-module mindset_top $(CORE_SRCS)
 
@@ -244,6 +245,10 @@ test-ddram:
 	$(MAKE) -f tests/Makefile.ddram PYTHON="$(PYTHON)"
 	$(call check_xml,tests/results_ddram.xml)
 
+test-nvram:
+	$(MAKE) -f tests/Makefile.nvram PYTHON="$(PYTHON)"
+	$(call check_xml,tests/results_nvram.xml)
+
 test-cpu:
 	$(MAKE) -f tests/Makefile.cpu PYTHON="$(PYTHON)"
 	$(call check_xml,tests/results_cpu.xml)
@@ -258,7 +263,7 @@ test: lint test-frame
 	@echo "Note: Native Windows MSYS2 ran Verilator lint, Vmindset_top.exe build, and pytest frame/blitter tests."
 	@echo "      For cocotb VPI unit tests on Windows (upstream cocotb builds libcocotbvpi_verilator on POSIX only), use WSL2."
 else
-test: lint test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-sasi test-ddram test-cpu test-frame
+test: lint test-clocks test-pcb test-vdp test-gcp test-mcu test-fdc test-rs232 test-sasi test-ddram test-nvram test-cpu test-frame
 endif
 
 clean:

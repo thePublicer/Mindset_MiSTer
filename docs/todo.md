@@ -26,8 +26,8 @@ Tracking remaining verification, hardware expansion, software compatibility, and
 
 - [ ] **Quartus Prime 17.0.2 `.rbf` build & resource check**
   - Compile [`Mindset.qpf`](../Mindset.qpf) in Intel Quartus Prime 17.0.2 and verify clean M10K BRAM inference (~59% utilization with System RAM in DDR3 via [`mindset_ddram.sv`](../rtl/mindset_ddram.sv) and 128 KB VRAM) and `28.636363 MHz` timing closure with [`Mindset.sdc`](../Mindset.sdc).
-- [ ] **MiSTer SD-backed NVRAM save/restore**
-  - Wire `bk_load` / `bk_save` in [`Mindset.sv`](../Mindset.sv) so System MCU 32-byte NVRAM (and optional Cart 1/2 NVRAM) automatically persist to the MiSTer SD card across power cycles.
+- [x] **MiSTer SD-backed NVRAM save/restore**
+  - Added [`rtl/mindset_nvram_sd.sv`](../rtl/mindset_nvram_sd.sv) on MiSTer `hps_io` `VD3` (`Mount NVRAM Image`, `Save NVRAM`, and debounced `NVRAM Autosave`) wired in [`Mindset.sv`](../Mindset.sv) and [`rtl/mindset_top.sv`](../rtl/mindset_top.sv), persisting System MCU 32-byte NVRAM and optional Cart 1/2 4 KB hybrid NVRAM (`test-nvram` verified).
 - [ ] **Physical DE10-Nano hardware testing**
   - Verify HDMI & analog RGB/composite output, MiSTer `hps_io` live RTC sync, USB keyboard/mouse/gamepad input, audio quality, and SD-mounted floppies (`A:`/`B:`), SASI hard disk (`C:`), and cartridges (`Cart 1`/`Cart 2`).
 

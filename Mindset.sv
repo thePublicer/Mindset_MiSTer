@@ -52,6 +52,8 @@ localparam CONF_STR = {
 	"S0,IMGDSK,Mount Floppy A:;",
 	"S1,IMGDSK,Mount Floppy B:;",
 	"S2,HDVIMG,Mount Hard Disk C:;",
+	"S3,SAVNVR,Mount NVRAM Image:;",
+	"D0R[20],Save NVRAM;",
 	"F4,ROMBIN,Load Cart 1 (Left):;",
 	"F5,ROMBIN,Load Cart 2 (Right):;",
 	"-;",
@@ -64,6 +66,7 @@ localparam CONF_STR = {
 	"P1O[12],Cart 1 NVRAM,Disabled,Enabled;",
 	"P1O[13],Cart 2 NVRAM,Disabled,Enabled;",
 	"P1O[15],System NVRAM,Battery (Auto-Boot),Power Fail;",
+	"P1O[21],NVRAM Autosave,Off,On;",
 	"P2,Audio & Video;",
 	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[6:4],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
@@ -93,23 +96,28 @@ wire   [7:0] ioctl_dout;
 wire         ioctl_wr;
 wire         ioctl_wait;
 
-wire   [2:0] img_mounted;
+wire   [3:0] img_mounted;
 wire         img_readonly;
 wire  [63:0] img_size;
-wire  [31:0] sd_lba[3];
-wire   [5:0] sd_blk_cnt[3];
+wire  [31:0] sd_lba[4];
+wire   [5:0] sd_blk_cnt[4];
 assign sd_blk_cnt[0] = 6'd0;
 assign sd_blk_cnt[1] = 6'd0;
 assign sd_blk_cnt[2] = 6'd0;
-wire   [2:0] sd_rd;
-wire   [2:0] sd_wr;
-wire   [2:0] sd_ack;
+assign sd_blk_cnt[3] = 6'd0;
+wire   [3:0] sd_rd;
+wire   [3:0] sd_wr;
+wire   [3:0] sd_ack;
 wire   [8:0] sd_buff_addr;
 wire   [7:0] sd_buff_dout;
-wire   [7:0] sd_buff_din[3];
+wire   [7:0] sd_buff_din[4];
 wire         sd_buff_wr;
 
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(3), .BLKSZ(2)) hps_io
+wire         bk_ena;
+wire         bk_loading;
+wire         bk_busy;
+
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(4), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -120,6 +128,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3), .BLKSZ(2)) hps_io
 
 	.buttons(buttons),
 	.status(status),
+	.status_menumask({15'd0, ~bk_ena}),
 	.RTC(rtc),
 
 	.ioctl_download(ioctl_download),
@@ -221,10 +230,61 @@ wire  [7:0] vga_r_core, vga_g_core, vga_b_core;
 wire [15:0] audio_l, audio_r;
 wire        led_red, led_yellow, led_green, led_fdd0, led_fdd1, led_hd;
 
+wire  [4:0] sys_nvram_raddr;
+wire  [7:0] sys_nvram_rdata;
+wire        cart_nv_rd_en;
+wire  [1:0] cart_nv_rd_sel;
+wire [15:0] cart_nv_rd_addr;
+wire  [7:0] cart_nv_rd_data;
+wire        bk_nv_wr;
+wire  [1:0] bk_nv_sel;
+wire [11:0] bk_nv_addr;
+wire  [7:0] bk_nv_wdata;
+wire        nv_dirty_pulse;
+
+mindset_nvram_sd nvram_sd
+(
+	.clk             (clk_sys),
+	.reset           (ddram_hard_reset),
+
+	.bk_save_btn     (status[20]),
+	.autosave_en     (status[21]),
+	.nv_dirty_pulse  (nv_dirty_pulse),
+
+	.bk_ena          (bk_ena),
+	.bk_loading      (bk_loading),
+	.bk_busy         (bk_busy),
+
+	.img_mounted     (img_mounted[3]),
+	.img_readonly    (img_readonly),
+	.img_size        (img_size),
+
+	.sd_lba          (sd_lba[3]),
+	.sd_rd           (sd_rd[3]),
+	.sd_wr           (sd_wr[3]),
+	.sd_ack          (sd_ack[3]),
+	.sd_buff_addr    (sd_buff_addr),
+	.sd_buff_dout    (sd_buff_dout),
+	.sd_buff_din     (sd_buff_din[3]),
+	.sd_buff_wr      (sd_buff_wr),
+
+	.bk_nv_wr        (bk_nv_wr),
+	.bk_nv_sel       (bk_nv_sel),
+	.bk_nv_addr      (bk_nv_addr),
+	.bk_nv_wdata     (bk_nv_wdata),
+
+	.sys_nvram_raddr (sys_nvram_raddr),
+	.sys_nvram_rdata (sys_nvram_rdata),
+	.cart_nv_rd_en   (cart_nv_rd_en),
+	.cart_nv_rd_sel  (cart_nv_rd_sel),
+	.cart_nv_rd_addr (cart_nv_rd_addr),
+	.cart_nv_rd_data (cart_nv_rd_data)
+);
+
 mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 (
 	.clk_sys        (clk_sys),
-	.reset          (reset),
+	.reset          (reset | bk_loading),
 
 	.ioctl_download (ioctl_download),
 	.ioctl_index    (ioctl_index),
@@ -246,12 +306,17 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.ram_cfg        (ram_cfg),
 	.vram_cfg       (vram_cfg),
 	.rtc            (rtc),
-	.sys_nvram_raddr(5'd0),
-	.sys_nvram_rdata(),
-	.cart_nv_rd_en  (1'b0),
-	.cart_nv_rd_sel (2'd0),
-	.cart_nv_rd_addr(16'd0),
-	.cart_nv_rd_data(),
+	.sys_nvram_raddr(sys_nvram_raddr),
+	.sys_nvram_rdata(sys_nvram_rdata),
+	.cart_nv_rd_en  (cart_nv_rd_en),
+	.cart_nv_rd_sel (cart_nv_rd_sel),
+	.cart_nv_rd_addr(cart_nv_rd_addr),
+	.cart_nv_rd_data(cart_nv_rd_data),
+	.bk_nv_wr       (bk_nv_wr),
+	.bk_nv_sel      (bk_nv_sel),
+	.bk_nv_addr     (bk_nv_addr),
+	.bk_nv_wdata    (bk_nv_wdata),
+	.nv_dirty_pulse (nv_dirty_pulse),
 
 	.ext_ram_req    (ext_ram_req),
 	.ext_ram_addr   (ext_ram_addr),
@@ -268,15 +333,15 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.uart_dsr       (UART_DSR),
 	.uart_dtr       (UART_DTR),
 
-	.img_mounted    (img_mounted),
+	.img_mounted    (img_mounted[2:0]),
 	.img_readonly   (img_readonly),
 	.img_size       (img_size),
 	.sd_lba0        (sd_lba[0]),
 	.sd_lba1        (sd_lba[1]),
 	.sd_lba2        (sd_lba[2]),
-	.sd_rd          (sd_rd),
-	.sd_wr          (sd_wr),
-	.sd_ack         (sd_ack),
+	.sd_rd          (sd_rd[2:0]),
+	.sd_wr          (sd_wr[2:0]),
+	.sd_ack         (sd_ack[2:0]),
 	.sd_buff_addr   (sd_buff_addr),
 	.sd_buff_dout   (sd_buff_dout),
 	.sd_buff_din0   (sd_buff_din[0]),
@@ -386,7 +451,7 @@ assign AUDIO_L = audio_l;
 assign AUDIO_R = audio_r;
 
 assign LED_USER  = led_red | led_yellow | led_green | ioctl_download;
-assign LED_DISK  = {1'b1, led_fdd0 | led_fdd1 | led_hd};
+assign LED_DISK  = {1'b1, led_fdd0 | led_fdd1 | led_hd | bk_busy};
 assign LED_POWER = {1'b1, ~reset};
 
 endmodule

@@ -69,6 +69,11 @@ module mindset_top #(
     input  logic [1:0]  cart_nv_rd_sel, // 0=Cart1 64KB, 1=Cart1 4KB, 2=Cart2 32KB, 3=Cart2 4KB
     input  logic [15:0] cart_nv_rd_addr,
     output logic [7:0]  cart_nv_rd_data,
+    input  logic        bk_nv_wr,       // MiSTer SD-backed NVRAM restore strobe (VD3)
+    input  logic [1:0]  bk_nv_sel,      // 0=Sys 32B, 1=Cart1 4KB, 2=Cart2 4KB
+    input  logic [11:0] bk_nv_addr,
+    input  logic [7:0]  bk_nv_wdata,
+    output logic        nv_dirty_pulse, // 1-clk pulse when persistent NVRAM is modified
 
     // External System RAM + Cart ROM/NVRAM interface (active when USE_EXT_RAM=1, e.g. MiSTer DDR3)
     output logic        ext_ram_req,
@@ -825,9 +830,15 @@ module mindset_top #(
     logic [10:0] cart1_nv_raddr;
     assign cart1_nv_raddr = cart_nv_rd_en ? cart_nv_rd_addr[11:1] : mem_addr[11:1];
 
+    logic        cart1_bk_wr, cart2_bk_wr;
+    assign cart1_bk_wr = bk_nv_wr && (bk_nv_sel == 2'd1);
+    assign cart2_bk_wr = bk_nv_wr && (bk_nv_sel == 2'd2);
+
     always_ff @(posedge clk_sys) begin
         if (cart1_nv_dl_wr && !ioctl_addr[0])
             cart1_nv_lo[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (cart1_bk_wr && !bk_nv_addr[0])
+            cart1_nv_lo[bk_nv_addr[11:1]] <= bk_nv_wdata;
         else if (mem_access && sel_cart1_nv && mem_wr_en && mem_bytesel[0])
             cart1_nv_lo[mem_addr[11:1]] <= mem_wdata[7:0];
         cart1_nv_q_lo <= cart1_nv_lo[cart1_nv_raddr];
@@ -836,6 +847,8 @@ module mindset_top #(
     always_ff @(posedge clk_sys) begin
         if (cart1_nv_dl_wr && ioctl_addr[0])
             cart1_nv_hi[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (cart1_bk_wr && bk_nv_addr[0])
+            cart1_nv_hi[bk_nv_addr[11:1]] <= bk_nv_wdata;
         else if (mem_access && sel_cart1_nv && mem_wr_en && mem_bytesel[1])
             cart1_nv_hi[mem_addr[11:1]] <= mem_wdata[15:8];
         cart1_nv_q_hi <= cart1_nv_hi[cart1_nv_raddr];
@@ -851,6 +864,8 @@ module mindset_top #(
     always_ff @(posedge clk_sys) begin
         if (cart2_nv_dl_wr && !ioctl_addr[0])
             cart2_nv_lo[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (cart2_bk_wr && !bk_nv_addr[0])
+            cart2_nv_lo[bk_nv_addr[11:1]] <= bk_nv_wdata;
         else if (mem_access && sel_cart2_nv && mem_wr_en && mem_bytesel[0])
             cart2_nv_lo[mem_addr[11:1]] <= mem_wdata[7:0];
         cart2_nv_q_lo <= cart2_nv_lo[cart2_nv_raddr];
@@ -859,6 +874,8 @@ module mindset_top #(
     always_ff @(posedge clk_sys) begin
         if (cart2_nv_dl_wr && ioctl_addr[0])
             cart2_nv_hi[ioctl_addr[11:1]] <= ioctl_dout;
+        else if (cart2_bk_wr && bk_nv_addr[0])
+            cart2_nv_hi[bk_nv_addr[11:1]] <= bk_nv_wdata;
         else if (mem_access && sel_cart2_nv && mem_wr_en && mem_bytesel[1])
             cart2_nv_hi[mem_addr[11:1]] <= mem_wdata[15:8];
         cart2_nv_q_hi <= cart2_nv_hi[cart2_nv_raddr];
@@ -1405,9 +1422,19 @@ module mindset_top #(
     logic [7:0]  sys_dbg_a, sys_dbg_r6, sys_dbg_r7;
     /* verilator lint_on UNUSEDSIGNAL */
 
+    logic sys_bk_wr;
+    assign sys_bk_wr = bk_nv_wr && (bk_nv_sel == 2'd0);
+
     always_ff @(posedge clk_sys) begin
+        nv_dirty_pulse <= 1'b0;
+        if (mem_access && (sel_cart1_nv || sel_cart2_nv) && mem_wr_en)
+            nv_dirty_pulse <= 1'b1;
+
         if (sys_nvram_dl_wr) begin
             sys_nvram[ioctl_addr[4:0]] <= ioctl_dout;
+            sys_nvram_custom <= 1'b1;
+        end else if (sys_bk_wr) begin
+            sys_nvram[bk_nv_addr[4:0]] <= bk_nv_wdata;
             sys_nvram_custom <= 1'b1;
         end
 
@@ -1425,10 +1452,10 @@ module mindset_top #(
                     end
                 end
                 NV_RESTORE: begin
-                    if (!sys_nvram_dl_wr)
+                    if (!sys_nvram_dl_wr && !sys_bk_wr)
                         sys_nvram[nvram_idx] <= nvram_restore_byte;
                     if (nvram_idx == 5'd31) begin
-                        if (!sys_nvram_dl_wr)
+                        if (!sys_nvram_dl_wr && !sys_bk_wr)
                             sys_nvram_custom <= 1'b1;
                         nv_state  <= NV_ACTIVE;
                         nvram_idx <= 5'd0;
@@ -1437,8 +1464,11 @@ module mindset_top #(
                     end
                 end
                 NV_ACTIVE: begin
-                    if (!sys_nvram_dl_wr)
+                    if (!sys_nvram_dl_wr && !sys_bk_wr) begin
+                        if ((nvram_idx >= 5'd9) && (syscpu_ext_ram_rdata != sys_nvram[nvram_idx]))
+                            nv_dirty_pulse <= 1'b1;
                         sys_nvram[nvram_idx] <= syscpu_ext_ram_rdata;
+                    end
                     if (sys_nvram_en && rtc_valid && (rtc[64] != rtc_toggle_r)) begin
                         rtc_toggle_r <= rtc[64];
                         nvram_idx    <= 5'd2;
@@ -1448,7 +1478,7 @@ module mindset_top #(
                     end
                 end
                 NV_RTC_SYNC: begin
-                    if (!sys_nvram_dl_wr)
+                    if (!sys_nvram_dl_wr && !sys_bk_wr)
                         sys_nvram[nvram_idx] <= nvram_rtc_byte;
                     if (nvram_idx == 5'd8) begin
                         nv_state  <= NV_ACTIVE;
