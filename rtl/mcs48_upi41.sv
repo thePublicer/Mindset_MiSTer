@@ -61,7 +61,9 @@ module mcs48_upi41 #(
 
     // Debug outputs
     output logic [11:0] dbg_pc,
-    output logic [7:0]  dbg_a
+    output logic [7:0]  dbg_a,
+    output logic [7:0]  dbg_r6,
+    output logic [7:0]  dbg_r7
 );
     localparam bit UPI41_EN = (IS_UPI41 != 0);
 
@@ -180,6 +182,8 @@ module mcs48_upi41 #(
 
     assign dbg_pc = pc;
     assign dbg_a  = acc;
+    assign dbg_r6 = ram[6];
+    assign dbg_r7 = ram[7];
 
     // -------------------------------------------------------------------------
     // Opcode Classification (1-cycle vs 2-cycle, Immediate Arg vs Table Lookup)

@@ -35,12 +35,14 @@ module mindset_iotrap (
     input  logic        irq_clr,        // 1-clk strobe on read of 0x8048
     input  logic        trap_disable,   // 1-clk strobe on read of 0x804C
 
-    // Outputs to 80186 PCB (ORed with FDC DRQ1 / INT0)
+    // Outputs to 80186 PCB / CPU (ORed with FDC DRQ1 / INT0; reads also raise NMI)
     output logic        trap_drq,
-    output logic        trap_int
+    output logic        trap_int,
+    output logic        trap_nmi
 );
 
     logic        trap_en;
+    logic        trap_read;
     logic [15:0] trap_data [0:7];
     logic [3:0]  trap_pos;
     logic [3:0]  trap_len;
@@ -52,23 +54,29 @@ module mindset_iotrap (
         if (reset) begin
             for (int i = 0; i < 8; i++)
                 trap_data[i] <= 16'h0000;
-            trap_en  <= 1'b1;
-            trap_pos <= 4'd0;
-            trap_len <= 4'd0;
-            trap_drq <= 1'b0;
-            trap_int <= 1'b0;
+            trap_en   <= 1'b1;
+            trap_read <= 1'b0;
+            trap_pos  <= 4'd0;
+            trap_len  <= 4'd0;
+            trap_drq  <= 1'b0;
+            trap_int  <= 1'b0;
+            trap_nmi  <= 1'b0;
         end else begin
-            // Clear interrupt on read of 0x8048
-            if (irq_clr)
+            // Clear interrupt / NMI latch on read of 0x8048
+            if (irq_clr) begin
                 trap_int <= 1'b0;
+                trap_nmi <= 1'b0;
+            end
 
             // Enable/disable I/O trap window (0x8044 W / 0x804C R)
             if (trap_disable) begin
-                trap_en  <= 1'b0;
-                trap_pos <= 4'd0;
-                trap_len <= 4'd0;
-                trap_drq <= 1'b0;
-                trap_int <= 1'b0;
+                trap_en   <= 1'b0;
+                trap_read <= 1'b0;
+                trap_pos  <= 4'd0;
+                trap_len  <= 4'd0;
+                trap_drq  <= 1'b0;
+                trap_int  <= 1'b0;
+                trap_nmi  <= 1'b0;
             end else if (trap_enable) begin
                 trap_en  <= 1'b1;
             end
@@ -78,18 +86,21 @@ module mindset_iotrap (
                 if (trap_len <= 4'd6) begin
                     trap_data[trap_len[2:0]]       <= {~trap_wr_en, trap_addr};
                     trap_data[trap_len[2:0] + 3'd1] <= trap_wr_en ? trap_wdata : 16'h0000;
-                    trap_len <= trap_len + 4'd2;
-                    trap_drq <= 1'b1;
+                    trap_len  <= trap_len + 4'd2;
+                    trap_read <= trap_read | ~trap_wr_en;
+                    trap_drq  <= 1'b1;
                 end
             end
 
             // Pop 1 word on DMA read of 0x8040
             if (dma_rd && !trap_disable) begin
                 if ((trap_pos + 4'd1) >= trap_len) begin
-                    trap_drq <= 1'b0;
-                    trap_int <= 1'b1;
-                    trap_pos <= 4'd0;
-                    trap_len <= 4'd0;
+                    trap_drq  <= 1'b0;
+                    trap_int  <= 1'b1;
+                    trap_nmi  <= trap_nmi | trap_read;
+                    trap_read <= 1'b0;
+                    trap_pos  <= 4'd0;
+                    trap_len  <= 4'd0;
                 end else begin
                     trap_pos <= trap_pos + 4'd1;
                 end

@@ -143,7 +143,9 @@ module mindset_top #(
     output logic [15:0] dbg_last_io_addr,
     output logic [15:0] dbg_last_io_data,
     output logic        dbg_cpu_halted,
-    output logic        dbg_bios_64k
+    output logic        dbg_bios_64k,
+    output logic [9:0]  dbg_vdp_dx,
+    output logic [4:0]  dbg_kbd_backlog
 );
 
     // -------------------------------------------------------------------------
@@ -257,11 +259,12 @@ module mindset_top #(
     assign cpu_pace_rep_hold = CPU_6MHZ_PACING && (cpu_pace_cnt[6:2] != 5'd0);
 
     logic        esc_trap;  // RELREG bit 15: ESC opcodes raise INT 7
+    logic        trap_nmi;  // PC I/O trap read -> NMI (INT 02h)
 
     Core cpu (
         .clk              (clk_sys),
         .reset            (cpu_reset),
-        .nmi              (1'b0),
+        .nmi              (trap_nmi),
         .intr             (pcb_cpu_intr),
         .irq              (pcb_cpu_irq),
         .inta             (cpu_inta),
@@ -362,6 +365,7 @@ module mindset_top #(
         .cpu_irq           (pcb_cpu_irq),
         .cpu_inta          (cpu_inta),
         .ext_int           (pcb_ext_int),
+        .nmi               (trap_nmi),
         .tmrin             (tmrin),
         .tmrout            (pcb_tmrout),
         .ext_drq           (pcb_ext_drq),
@@ -1268,7 +1272,8 @@ module mindset_top #(
         .vga_vs       (vga_vs),
         .vga_hblank   (vga_hblank),
         .vga_vblank   (vga_vblank),
-        .vga_de       (vga_de)
+        .vga_de       (vga_de),
+        .dbg_screen_dx(dbg_vdp_dx)
     );
 
     // -------------------------------------------------------------------------
@@ -1277,17 +1282,18 @@ module mindset_top #(
     logic kbd_tx;
 
     mindset_kbd kbd (
-        .clk          (clk_sys),
-        .reset        (cpu_reset),
-        .ce_6m        (ce_6m),
-        .rom_wr       (kbdcpu_rom_wr),
-        .rom_addr     (ioctl_addr[10:0]),
-        .rom_wdata    (ioctl_dout),
-        .ps2_key      (ps2_key),
-        .ps2_mouse    (ps2_mouse),
-        .joystick_0   (joystick_0),
-        .mouse_port_a (mouse_port_a),
-        .kbd_tx       (kbd_tx)
+        .clk             (clk_sys),
+        .reset           (cpu_reset),
+        .ce_6m           (ce_6m),
+        .rom_wr          (kbdcpu_rom_wr),
+        .rom_addr        (ioctl_addr[10:0]),
+        .rom_wdata       (ioctl_dout),
+        .ps2_key         (ps2_key),
+        .ps2_mouse       (ps2_mouse),
+        .joystick_0      (joystick_0),
+        .mouse_port_a    (mouse_port_a),
+        .kbd_tx          (kbd_tx),
+        .dbg_kbd_backlog (dbg_kbd_backlog)
     );
 
     // -------------------------------------------------------------------------
@@ -1340,7 +1346,7 @@ module mindset_top #(
             5'h07:   nvram_default_byte = 8'd4;   // Month (04 = April)
             5'h08:   nvram_default_byte = 8'd84;  // Year (1984)
             5'h1D:   nvram_default_byte = 8'h34;  // Config: Valid=1, TV=1, Beep=0, Cart1/Cart2/Disk
-            5'h1E:   nvram_default_byte = 8'h6D;  // Screen position: centered
+            5'h1E:   nvram_default_byte = 8'h77;  // Screen position: centered in 752x480 raster
             default: nvram_default_byte = 8'h00;
         endcase
     end
@@ -1396,7 +1402,7 @@ module mindset_top #(
     logic [7:0]  sys_p1_out, sys_p2_out, sys_bus_out;
     logic        sys_p1_wr, sys_p2_wr, sys_bus_rd;
     logic [11:0] sys_dbg_pc;
-    logic [7:0]  sys_dbg_a;
+    logic [7:0]  sys_dbg_a, sys_dbg_r6, sys_dbg_r7;
     /* verilator lint_on UNUSEDSIGNAL */
 
     always_ff @(posedge clk_sys) begin
@@ -1487,7 +1493,9 @@ module mindset_top #(
         .ext_ram_raddr (syscpu_ext_ram_raddr),
         .ext_ram_rdata (syscpu_ext_ram_rdata),
         .dbg_pc        (sys_dbg_pc),
-        .dbg_a         (sys_dbg_a)
+        .dbg_a         (sys_dbg_a),
+        .dbg_r6        (sys_dbg_r6),
+        .dbg_r7        (sys_dbg_r7)
     );
 
     logic module_id_mode;
@@ -1541,7 +1549,8 @@ module mindset_top #(
         .irq_clr      (trap_clr_stb),
         .trap_disable (trap_dis_stb),
         .trap_drq     (trap_drq),
-        .trap_int     (trap_int)
+        .trap_int     (trap_int),
+        .trap_nmi     (trap_nmi)
     );
 
     // -------------------------------------------------------------------------

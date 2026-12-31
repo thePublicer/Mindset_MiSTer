@@ -316,7 +316,9 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.dbg_last_io_addr (),
 	.dbg_last_io_data (),
 	.dbg_cpu_halted   (),
-	.dbg_bios_64k     ()
+	.dbg_bios_64k     (),
+	.dbg_vdp_dx       (),
+	.dbg_kbd_backlog  ()
 );
 
 ///////////////////////   VIDEO PIPELINE   ///////////////////////

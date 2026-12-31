@@ -36,8 +36,9 @@ module i80186_pcb (
     output logic [7:0]  cpu_irq,
     input  logic        cpu_inta,
 
-    // External interrupt inputs (INT0..INT3)
+    // External interrupt inputs (INT0..INT3) and NMI (sets DHLT)
     input  logic [3:0]  ext_int,
+    input  logic        nmi,
 
     // External timer inputs/outputs
     input  logic [1:0]  tmrin,
@@ -154,6 +155,7 @@ module i80186_pcb (
     logic [3:0]  intr_dma_con [0:1];// [3]=MSK, [2:0]=PRI
     logic [6:0]  intr_ext_con [0:3];// [6]=SFNM, [5]=C, [4]=LTM, [3]=MSK, [2:0]=PRI
     logic [3:0]  ext_int_prev;
+    logic        nmi_prev;
 
     // Combinational priority resolution (matches Intel 80186 & MAME i186.cpp)
     logic        pic_pending;
@@ -404,6 +406,7 @@ module i80186_pcb (
             intr_ext_con[2] <= 7'h0F;
             intr_ext_con[3] <= 7'h0F;
             ext_int_prev    <= 4'b0000;
+            nmi_prev        <= 1'b0;
 
             for (int t = 0; t < 3; t++) begin
                 tmr_cnt[t]  <= 16'h0000;
@@ -495,10 +498,12 @@ module i80186_pcb (
                 end
             end
 
-            // Latch timer interrupt status bits
+            // Latch timer interrupt status bits & NMI DHLT (halts DMA until cleared)
             if (tmr_irq_pulse[0]) intr_status[0] <= 1'b1;
             if (tmr_irq_pulse[1]) intr_status[1] <= 1'b1;
             if (tmr_irq_pulse[2]) intr_status[2] <= 1'b1;
+            if (nmi && !nmi_prev) intr_status[15] <= 1'b1;
+            nmi_prev <= nmi;
 
             // -----------------------------------------------------------------
             // 3) DMA Bus-Master FSM

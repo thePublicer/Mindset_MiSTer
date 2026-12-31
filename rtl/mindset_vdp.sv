@@ -49,7 +49,10 @@ module mindset_vdp (
     output logic        vga_vs,
     output logic        vga_hblank,
     output logic        vga_vblank,
-    output logic        vga_de
+    output logic        vga_de,
+
+    // Active picture horizontal left offset (0..111) for NTSC composite phase lock
+    output logic [9:0]  dbg_screen_dx
 );
 
     // =========================================================================
@@ -103,6 +106,7 @@ module mindset_vdp (
     //   dy = ((screenpos >> 12) & 15) * (480 - 400) / 15
     logic [9:0] screen_dx;
     logic [9:0] screen_dy;
+    assign dbg_screen_dx = screen_dx;
 
     always_comb begin
         case (screenpos_hi[3:0])

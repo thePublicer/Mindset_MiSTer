@@ -1146,7 +1146,7 @@ int main(int argc, char **argv) {
 
     auto prepare_display_fb = [&](const std::vector<uint8_t> &raw) -> const std::vector<uint8_t> & {
         if (!composite_mode) return raw;
-        ntsc_filter.apply(FRAME_W, FRAME_H, raw, composite_fb);
+        ntsc_filter.apply(FRAME_W, FRAME_H, raw, composite_fb, static_cast<int>(top.dbg_vdp_dx));
         return composite_fb;
     };
 
@@ -1522,7 +1522,7 @@ int main(int argc, char **argv) {
                     top.ps2_key = ps2_key_reg;
                     sent = true;
                 }
-                if (sdl.pop_ps2_mouse(ps2_mouse_reg)) {
+                if (sdl.pop_ps2_mouse(ps2_mouse_reg, static_cast<uint8_t>(top.dbg_kbd_backlog))) {
                     top.ps2_mouse = ps2_mouse_reg;
                     sent = true;
                 }

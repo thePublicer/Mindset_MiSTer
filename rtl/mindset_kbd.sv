@@ -30,7 +30,9 @@ module mindset_kbd (
     input  logic        mouse_port_a,   // 0 = Mouse on Port B / Joy on A, 1 = Mouse on Port A / Joy on B
 
     // Serial output to System MCU T0
-    output logic        kbd_tx
+    output logic        kbd_tx,
+    // Queued bytes in kbd_v3.0 send ring (RAM 0x20..0x33, R6/R7) for host mouse throttling
+    output logic [4:0]  dbg_kbd_backlog
 );
 
     // -------------------------------------------------------------------------
@@ -304,6 +306,7 @@ module mindset_kbd (
     /* verilator lint_off UNUSEDSIGNAL */
     logic [7:0]  kbd_ext_ram_rdata;
     /* verilator lint_on UNUSEDSIGNAL */
+    logic [7:0]  kbd_r6, kbd_r7;
 
     mcs48_upi41 #(
         .IS_UPI41(0)
@@ -337,8 +340,23 @@ module mindset_kbd (
         .ext_ram_raddr(7'd0),
         .ext_ram_rdata(kbd_ext_ram_rdata),
         .dbg_pc       (kbd_dbg_pc),
-        .dbg_a        (kbd_dbg_a)
+        .dbg_a        (kbd_dbg_a),
+        .dbg_r6       (kbd_r6),
+        .dbg_r7       (kbd_r7)
     );
+
+    // kbd_v3.0 keeps its 20-byte send ring at RAM 0x20..0x33 (R6=read, R7=write)
+    always_comb begin
+        if ((kbd_r6 >= 8'h20) && (kbd_r6 <= 8'h33) &&
+            (kbd_r7 >= 8'h20) && (kbd_r7 <= 8'h33)) begin
+            if (kbd_r7 >= kbd_r6)
+                dbg_kbd_backlog = kbd_r7[4:0] - kbd_r6[4:0];
+            else
+                dbg_kbd_backlog = 5'd20 + kbd_r7[4:0] - kbd_r6[4:0];
+        end else begin
+            dbg_kbd_backlog = 5'd0;
+        end
+    end
 
     assign kbd_tx = kbd_p2[6];
 

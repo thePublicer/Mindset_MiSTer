@@ -13,6 +13,7 @@ async def reset_pcb(dut):
     dut.reg_wdata.value = 0
     dut.cpu_inta.value = 0
     dut.ext_int.value = 0
+    dut.nmi.value = 0
     dut.tmrin.value = 0
     dut.ext_drq.value = 0
     dut.dma_rdata.value = 0

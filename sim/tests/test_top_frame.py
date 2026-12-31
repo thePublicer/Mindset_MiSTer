@@ -417,9 +417,10 @@ def test_ntsc_composite_preview(tmp_path):
     assert br == 0 and 55 <= bg <= 95 and bb == 0, f"Unexpected composite border: {(br, bg, bb)}"
 
     # Interior 320px alternating white/olive pixels should blend into uniform green artifact color
+    # (real Mindset 248 deg phase calibration yields warm green ~(94, 157, 0))
     samples = [img.getpixel((120 + dx, 120)) for dx in range(4)]
     for r, g, b in samples:
-        assert g > 130 and r < 55 and b < 15, f"Expected green NTSC artifact, got {samples}"
+        assert g > 130 and r < 110 and g > r + 50 and b < 15, f"Expected green NTSC artifact, got {samples}"
     # Verify exact-null FIR suppresses 4-sample subcarrier ripple (zero vertical stripes)
     for ch in range(3):
         vals = [s[ch] for s in samples]
@@ -865,7 +866,7 @@ def test_verilator_sys_nvram_and_power_fail(tmp_path):
     bios_path.write_bytes(bytes(rom))
     nvram_path = tmp_path / "sys.nvram"
 
-    # 1) Default battery-backed boot creates 32-byte --nvram with cfg=0x34 (bit 5 set), pos=0x6D
+    # 1) Default battery-backed boot creates 32-byte --nvram with cfg=0x34 (bit 5 set), pos=0x77
     res1 = subprocess.run(
         [
             str(SIM_BIN),
@@ -882,10 +883,10 @@ def test_verilator_sys_nvram_and_power_fail(tmp_path):
     )
     assert "halted=1" in res1.stdout, res1.stdout
     assert "IO WR [9070] = 0034" in res1.stdout, res1.stdout
-    assert "IO WR [9072] = 006D" in res1.stdout, res1.stdout
+    assert "IO WR [9072] = 0077" in res1.stdout, res1.stdout
     assert nvram_path.exists()
     saved = bytearray(nvram_path.read_bytes())
-    assert len(saved) == 32 and saved[0x1D] == 0x34 and saved[0x1E] == 0x6D
+    assert len(saved) == 32 and saved[0x1D] == 0x34 and saved[0x1E] == 0x77
 
     # 2) Edit saved NVRAM (cfg=0x76, pos=0x55) and verify reload restores custom values
     saved[0x1D] = 0x76

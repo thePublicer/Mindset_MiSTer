@@ -35,6 +35,7 @@ struct MousePacket {
     int8_t dy;       // PS/2 convention: up is positive
     bool btn_l;
     bool btn_r;
+    bool btn_change = false;
 };
 
 // Map SDL_Scancode -> 9-bit {ext, PS/2 Set 2 scancode} matching rtl/mindset_kbd.sv
@@ -601,14 +602,37 @@ public:
             }
         }
 
+        // Hold a lone -1 step on X or Y for up to 4 frames so it pairs with the
+        // next -1 into -2: kbd_v3.0 treats a steady -1 (0xFF) as an empty port.
+        if (!mouse_btn_dirty_) {
+            if (mouse_acc_dx_ == -1 && mouse_hold_x_ < 4) {
+                ++mouse_hold_x_;
+            } else {
+                mouse_hold_x_ = 0;
+            }
+            if (mouse_acc_dy_ == -1 && mouse_hold_y_ < 4) {
+                ++mouse_hold_y_;
+            } else {
+                mouse_hold_y_ = 0;
+            }
+        } else {
+            mouse_hold_x_ = 0;
+            mouse_hold_y_ = 0;
+        }
+        int send_dx = (mouse_hold_x_ > 0) ? 0 : mouse_acc_dx_;
+        int send_dy = (mouse_hold_y_ > 0) ? 0 : mouse_acc_dy_;
+        mouse_acc_dx_ -= send_dx;
+        mouse_acc_dy_ -= send_dy;
+
         // Split accumulated mouse deltas or button transitions into PS/2 packets
-        while (mouse_acc_dx_ != 0 || mouse_acc_dy_ != 0 || mouse_btn_dirty_) {
-            int dx = std::max(-127, std::min(127, mouse_acc_dx_));
-            int dy = std::max(-127, std::min(127, mouse_acc_dy_));
-            mouse_acc_dx_ -= dx;
-            mouse_acc_dy_ -= dy;
+        while (send_dx != 0 || send_dy != 0 || mouse_btn_dirty_) {
+            int dx = std::max(-127, std::min(127, send_dx));
+            int dy = std::max(-127, std::min(127, send_dy));
+            send_dx -= dx;
+            send_dy -= dy;
+            const bool is_btn = mouse_btn_dirty_;
             mouse_btn_dirty_ = false;
-            mouse_queue_.push_back({static_cast<int8_t>(dx), static_cast<int8_t>(dy), mouse_btn_l_, mouse_btn_r_});
+            mouse_queue_.push_back({static_cast<int8_t>(dx), static_cast<int8_t>(dy), mouse_btn_l_, mouse_btn_r_, is_btn});
         }
     }
 
@@ -623,9 +647,12 @@ public:
         return true;
     }
 
-    // Pop next pending mouse packet (returns true if updated)
-    bool pop_ps2_mouse(uint32_t &ps2_mouse_reg) {
+    // Pop next pending mouse packet (returns true if updated).
+    // Holds back pure-motion packets while kbd_v3.0 has >5 bytes queued so
+    // typing while moving the mouse cannot overflow its 20-byte send ring.
+    bool pop_ps2_mouse(uint32_t &ps2_mouse_reg, uint8_t kbd_backlog = 0) {
         if (mouse_queue_.empty()) return false;
+        if (kbd_backlog > 5 && !mouse_queue_.front().btn_change) return false;
         MousePacket pkt = mouse_queue_.front();
         mouse_queue_.pop_front();
         mouse_toggle_ ^= 1U;
@@ -766,6 +793,8 @@ private:
     uint32_t mouse_toggle_ = 0;
     int mouse_acc_dx_ = 0;
     int mouse_acc_dy_ = 0;
+    int mouse_hold_x_ = 0;
+    int mouse_hold_y_ = 0;
     bool mouse_btn_l_ = false;
     bool mouse_btn_r_ = false;
     bool mouse_btn_dirty_ = false;

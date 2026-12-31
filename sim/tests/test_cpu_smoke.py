@@ -1338,7 +1338,7 @@ async def test_system_nvram_and_rtc(dut):
         0x907A: 12,
         0x907C: 26,
         0x907E: 0x34,
-        0x9080: 0x6D,
+        0x9080: 0x77,
     }
     for port, exp in expected1.items():
         got = res1.get(port)
@@ -1652,4 +1652,102 @@ async def test_gcp_irq_p17_and_beeper_p25_integration(dut):
     for _ in range(300):
         await RisingEdge(dut.clk_sys)
     assert int(dut.audio_l.value) == 0 and int(dut.audio_r.value) == 0
+
+
+@cocotb.test()
+async def test_iotrap_read_raises_nmi_and_dhlt(dut):
+    """Verify trapped PC port reads (0x0000-0x7FFF) raise NMI (INT 02h) + DHLT (INTSTS[15])
+    once DMA1 drains the trap FIFO, while trapped PC port writes raise only INT0."""
+    cocotb.start_soon(Clock(dut.clk_sys, 35, "ns").start())
+
+    rom = bytearray(b"\x90" * 0x8000)
+    code = bytearray()
+    isr_int0_off = 0x0400
+    isr_nmi_off  = 0x0480
+
+    def out16(buf: bytearray, port: int, val: int):
+        buf.extend(bytes([0xBA]) + struct.pack("<H", port))
+        buf.extend(bytes([0xB8]) + struct.pack("<H", val))
+        buf.append(0xEF)
+
+    # DS=SS=0, SP=0x1000
+    code.extend(bytes([0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x10]))
+    # Install INT 02h (NMI, 0x0008) and INT0 (vector 0x0C, 0x0030)
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0008, isr_nmi_off))
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x000A, 0xF800))
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0030, isr_int0_off))
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0032, 0xF800))
+    # Clear counters [0x0300]=int0_cnt, [0x0302]=nmi_cnt
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0300, 0))
+    code.extend(bytes([0xC7, 0x06]) + struct.pack("<HH", 0x0302, 0))
+
+    # Unmask INT0 (I0CON 0xFF38 = 0x0001)
+    out16(code, 0xFF38, 0x0001)
+    # Arm DMA1 to drain 0x8040 (IO src fixed) -> 0000:0500 (Mem dst inc), 16-bit, SRC-synced
+    out16(code, 0xFFD0, 0x8040)
+    out16(code, 0xFFD2, 0x0000)
+    out16(code, 0xFFD4, 0x0500)
+    out16(code, 0xFFD6, 0x0000)
+    out16(code, 0xFFD8, 0x0010)
+    out16(code, 0xFFDA, 0xA247)  # MEM_DST inc, IO_SRC fixed, SRC_SYNC(01), CHG+ST, WORD
+    out16(code, 0x8044, 0x0001)  # Enable PC I/O trap
+    code.append(0xFB)            # sti
+
+    # 1) Trapped PC port WRITE (OUT 0x61, 0x03) -> must fire INT0 only, NOT NMI
+    code.extend(bytes([0xB0, 0x03, 0xE6, 0x61]))
+    w_int0 = len(code)
+    code.extend(bytes([0xA1, 0x00, 0x03, 0x09, 0xC0, 0x74, (w_int0 - (len(code) + 7)) & 0xFF]))
+    # Report NMI count after write (must be 0) -> port 0x9000
+    code.extend(bytes([0xA1, 0x02, 0x03, 0xBA, 0x00, 0x90, 0xEF]))
+
+    # 2) Trapped PC port READ (IN AL, 0x60) with CLI (even with IF=0, NMI must fire!)
+    code.append(0xFA)            # cli
+    code.extend(bytes([0x31, 0xC0, 0xE4, 0x60]))  # xor ax,ax; in al, 0x60
+    # Wait briefly for DMA1 to drain 2 words and trigger NMI, which sets AX=0x005A
+    code.extend(bytes([0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90]))
+    # Report returned AX -> port 0x9002, NMI count -> port 0x9004
+    code.extend(bytes([0xBA, 0x02, 0x90, 0xEF]))
+    code.extend(bytes([0xA1, 0x02, 0x03, 0xBA, 0x04, 0x90, 0xEF]))
+    code.append(0xF4)            # hlt
+
+    # INT0 ISR: clear 0x8048, inc [0x0300], EOI 0x0C
+    isr0 = bytearray([0x50, 0x52])
+    isr0.extend(bytes([0xBA, 0x48, 0x80, 0xED]))       # in ax, 0x8048 (clear trap_int)
+    isr0.extend(bytes([0xFF, 0x06, 0x00, 0x03]))       # inc word [0x0300]
+    out16(isr0, 0xFF22, 0x000C)                        # EOI INT0
+    isr0.extend(bytes([0x5A, 0x58, 0xCF]))             # pop dx, ax; iret
+
+    # NMI (INT 02h) ISR: read INTSTS (0xFF30) -> report to 0x9006 (expect DHLT bit 15 set),
+    # clear DHLT, clear 0x8048, inc [0x0302], return AX=0x005A (do not pop AX!)
+    isrn = bytearray([0x52])
+    isrn.extend(bytes([0xBA, 0x30, 0xFF, 0xED]))       # in ax, 0xFF30 (INTSTS)
+    isrn.extend(bytes([0xBA, 0x06, 0x90, 0xEF]))       # out 0x9006, ax
+    isrn.extend(bytes([0x25, 0xFF, 0x7F]))             # and ax, 0x7FFF (clear DHLT)
+    isrn.extend(bytes([0xBA, 0x30, 0xFF, 0xEF]))       # out 0xFF30, ax
+    isrn.extend(bytes([0xBA, 0x48, 0x80, 0xED]))       # in ax, 0x8048 (clear trap_int/nmi)
+    isrn.extend(bytes([0xFF, 0x06, 0x02, 0x03]))       # inc word [0x0302]
+    isrn.extend(bytes([0xB8, 0x5A, 0x00]))             # mov ax, 0x005A (emulated port 60h byte)
+    isrn.extend(bytes([0x5A, 0xCF]))                   # pop dx; iret
+
+    rom[0:len(code)] = code
+    rom[isr_int0_off:isr_int0_off + len(isr0)] = isr0
+    rom[isr_nmi_off:isr_nmi_off + len(isrn)] = isrn
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+
+    await load_rom_and_boot(dut, bytes(rom), [range(0, 0x0500), range(0x7FF0, 0x7FF5)])
+
+    io_writes = {}
+    for _ in range(25000):
+        await RisingEdge(dut.clk_sys)
+        if int(dut.dbg_io_wr.value):
+            io_writes[int(dut.dbg_last_io_addr.value)] = int(dut.dbg_last_io_data.value)
+        if int(dut.dbg_cpu_halted.value):
+            break
+
+    assert int(dut.dbg_cpu_halted.value) == 1, f"Did not halt; io_writes={io_writes}"
+    assert io_writes.get(0x9000) == 0, f"Write should not trigger NMI: {io_writes}"
+    assert io_writes.get(0x9002) == 0x005A, f"NMI should return emulated read in AX: {io_writes}"
+    assert io_writes.get(0x9004) == 1, f"Expected 1 NMI on port read: {io_writes}"
+    assert (io_writes.get(0x9006, 0) & 0x8000) != 0, f"Expected DHLT (bit 15) set on NMI: {io_writes}"
+
 

@@ -70,7 +70,7 @@ module mindset_sound #(
     logic        ob_p1_wr, ob_p2_wr, ob_bus_rd;
     logic [7:0]  ob_ext_ram_rdata;
     logic [11:0] ob_dbg_pc;
-    logic [7:0]  ob_dbg_a;
+    logic [7:0]  ob_dbg_a, ob_dbg_r6, ob_dbg_r7;
     /* verilator lint_on UNUSEDSIGNAL */
 
     mcs48_upi41 #(
@@ -105,7 +105,9 @@ module mindset_sound #(
         .ext_ram_raddr(7'd0),
         .ext_ram_rdata(ob_ext_ram_rdata),
         .dbg_pc       (ob_dbg_pc),
-        .dbg_a        (ob_dbg_a)
+        .dbg_a        (ob_dbg_a),
+        .dbg_r6       (ob_dbg_r6),
+        .dbg_r7       (ob_dbg_r7)
     );
 
     // Latch waveform (P1, idle 0x80) and volume (P2, idle 0x00) on MCU port writes
@@ -133,7 +135,7 @@ module mindset_sound #(
     logic [7:0]  st_host_rdata;
     logic [7:0]  st_ext_ram_rdata;
     logic [11:0] st_dbg_pc;
-    logic [7:0]  st_dbg_a;
+    logic [7:0]  st_dbg_a, st_dbg_r6, st_dbg_r7;
     /* verilator lint_on UNUSEDSIGNAL */
 
     mcs48_upi41 #(
@@ -168,7 +170,9 @@ module mindset_sound #(
         .ext_ram_raddr(7'd0),
         .ext_ram_rdata(st_ext_ram_rdata),
         .dbg_pc       (st_dbg_pc),
-        .dbg_a        (st_dbg_a)
+        .dbg_a        (st_dbg_a),
+        .dbg_r6       (st_dbg_r6),
+        .dbg_r7       (st_dbg_r7)
     );
 
     logic [7:0] st_wave, st_vol;

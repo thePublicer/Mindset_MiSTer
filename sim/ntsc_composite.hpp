@@ -28,11 +28,12 @@ public:
             dac_lut_[v] = std::pow(x, gamma);
         }
 
-        // Base subcarrier phase at framebuffer x=0 is -45 deg (315 deg), calibrated
-        // to real Mindset fixed-phase NTSC composite output (wreg[5] = 0x0100) at
-        // 14.318181 MHz (90 deg per 640-mode pixel, 180 deg per 320-mode pixel).
+        // Base subcarrier phase at the picture's left edge is 248 deg, fitted to a
+        // real Mindset NTSC composite capture of Vyper (245-250 deg across palettes).
+        // Counting phase from left_x keeps artifact hues steady when a game shakes
+        // screen position (wreg=3). At 14.318181 MHz: 90 deg/640px, 180 deg/320px.
         constexpr float PI = 3.14159265358979323846f;
-        const float phi0 = (-45.0f + hue_deg) * (PI / 180.0f);
+        const float phi0 = (248.0f + hue_deg) * (PI / 180.0f);
         for (int k = 0; k < 4; ++k) {
             const float ang = static_cast<float>(k) * (PI * 0.5f) + phi0;
             cos_tab_[k] = std::cos(ang);
@@ -40,7 +41,7 @@ public:
         }
     }
 
-    void apply(int w, int h, const std::vector<uint8_t> &src_rgb, std::vector<uint8_t> &dst_rgb) const {
+    void apply(int w, int h, const std::vector<uint8_t> &src_rgb, std::vector<uint8_t> &dst_rgb, int left_x = 0) const {
         dst_rgb.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 3U);
         if (w <= 0 || h <= 0) return;
 
@@ -62,8 +63,9 @@ public:
                 const float ii =  0.596f * r - 0.274f * g - 0.322f * b;
                 const float qq =  0.211f * r - 0.523f * g + 0.312f * b;
 
-                const float cs = cos_tab_[x & 3];
-                const float sn = sin_tab_[x & 3];
+                const int ph   = (x - left_x) & 3;
+                const float cs = cos_tab_[ph];
+                const float sn = sin_tab_[ph];
                 const float c  = yy + ii * cs + qq * sn;
 
                 const int p = x + 3;
