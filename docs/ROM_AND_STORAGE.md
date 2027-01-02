@@ -158,9 +158,11 @@ Slot 4 can hold a CompactFlash module. No real Mindset had one: it is there for 
 - **MiSTer FPGA**: set **Hardware → CompactFlash (XTIDE)** to **`Enabled`**, load `xub_mindset.bin` as Cart 1,
   mount the image with **Mount CompactFlash Card** and reset the core.
 
-The card image is raw, of any size up to 128 GB. The card reports 16 heads and 63 sectors per track, as real
-ones do, so the boot sectors must be made for that geometry. An image of a SASI disk (17 sectors per track)
-does not boot from the card. Partition and format a blank image under DOS with the cartridge in place.
+The card image is raw, of any size up to 128 GB. `FDISK` and `HFORMAT` know only the SASI disk and can't
+prepare it. Use `mindsetcf.pl` from XTIDE_Mindset: `perl Tools/mindsetcf.pl --blank card.img` makes a blank,
+formatted image, to which `SYS C:` and `COPY COMMAND.COM C:` from your MS-DOS floppy add DOS (press **A** while
+the cartridge looks for drives to start from the floppy). `perl Tools/mindsetcf.pl disk.hdv card.img` converts
+an image of a SASI disk, which does not boot from the card as it is: the card reports 16 heads and 63 sectors.
 Mounting a card while the machine runs is like swapping a real one: reset afterwards.
 
 ## Battery-Backed System NVRAM & RTC
