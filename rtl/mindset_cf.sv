@@ -61,12 +61,11 @@ module mindset_cf (
     // -------------------------------------------------------------------------
     // The card in the socket. It stays in over a reset: hps_io tells only once.
     // -------------------------------------------------------------------------
-    /* verilator lint_off PROCASSINIT */
-    logic        present  = 1'b0;
-    logic        readonly = 1'b0;
-    logic [27:0] sectors  = 28'd0;      // LBA28 limit, 128 GB
+    logic        present;
+    logic        readonly;
+    logic [27:0] sectors;      // LBA28 limit, 128 GB
 
-    always_ff @(posedge clk) begin
+    always @(posedge clk) begin
         if (img_mounted) begin
             present  <= (img_size[63:9] != 55'd0);
             readonly <= img_readonly;
@@ -83,22 +82,34 @@ module mindset_cf (
     // SD transfers. Not reset with the core: a request that hps_io has seen
     // will be answered, and the answer must not be taken for the next one's.
     // -------------------------------------------------------------------------
-    logic        sd_busy     = 1'b0;
-    logic        sd_ack_seen = 1'b0;
-    logic        rd_req      = 1'b0;
-    logic        wr_req      = 1'b0;
-    logic [27:0] req_lba     = 28'd0;
-    logic        new_card    = 1'b0;
-    /* verilator lint_on PROCASSINIT */
+    logic        sd_busy;
+    logic        sd_ack_seen;
+    logic        rd_req;
+    logic        wr_req;
+    logic [27:0] req_lba;
+    logic        new_card;
     logic        sd_go;
     logic        sd_go_wr;
     logic [27:0] lba;
+
+    // Power-up values, for what a reset must leave alone
+    initial begin
+        present     = 1'b0;
+        readonly    = 1'b0;
+        sectors     = 28'd0;
+        sd_busy     = 1'b0;
+        sd_ack_seen = 1'b0;
+        rd_req      = 1'b0;
+        wr_req      = 1'b0;
+        req_lba     = 28'd0;
+        new_card    = 1'b0;
+    end
 
     assign sd_rd  = rd_req;
     assign sd_wr  = wr_req;
     assign sd_lba = {4'd0, req_lba};
 
-    always_ff @(posedge clk) begin
+    always @(posedge clk) begin
         if (sd_go) begin
             sd_busy     <= 1'b1;
             sd_ack_seen <= 1'b0;
@@ -286,7 +297,7 @@ module mindset_cf (
     assign sd_go    = (state == S_SD_REQ) && !sd_busy && !img_mounted;
     assign sd_go_wr = writing;
 
-    always_ff @(posedge clk) begin
+    always @(posedge clk) begin
         if (img_mounted)          new_card <= 1'b1;
         else if (state == S_INIT) new_card <= 1'b0;
     end
