@@ -53,6 +53,7 @@ localparam CONF_STR = {
 	"S1,IMGDSK,Mount Floppy B:;",
 	"S2,HDVIMG,Mount Hard Disk C:;",
 	"S3,SAVNVR,Mount NVRAM Image:;",
+	"S4,IMGHDVVHD,Mount CompactFlash Card:;",
 	"D0R[20],Save NVRAM;",
 	"F4,ROMBIN,Load Cart 1 (Left):;",
 	"F5,ROMBIN,Load Cart 2 (Right):;",
@@ -63,6 +64,7 @@ localparam CONF_STR = {
 	"P1O[2],Stereo Sound Module,Disabled,Enabled;",
 	"P1O[7],RS-232 Serial Module,Disabled,Enabled;",
 	"P1O[14],SASI Hard Disk,Disabled,Enabled;",
+	"P1O[22],CompactFlash (XTIDE),Disabled,Enabled;",
 	"P1O[12],Cart 1 NVRAM,Disabled,Enabled;",
 	"P1O[13],Cart 2 NVRAM,Disabled,Enabled;",
 	"P1O[15],System NVRAM,Battery (Auto-Boot),Power Fail;",
@@ -96,28 +98,29 @@ wire   [7:0] ioctl_dout;
 wire         ioctl_wr;
 wire         ioctl_wait;
 
-wire   [3:0] img_mounted;
+wire   [4:0] img_mounted;
 wire         img_readonly;
 wire  [63:0] img_size;
-wire  [31:0] sd_lba[4];
-wire   [5:0] sd_blk_cnt[4];
+wire  [31:0] sd_lba[5];
+wire   [5:0] sd_blk_cnt[5];
 assign sd_blk_cnt[0] = 6'd0;
 assign sd_blk_cnt[1] = 6'd0;
 assign sd_blk_cnt[2] = 6'd0;
 assign sd_blk_cnt[3] = 6'd0;
-wire   [3:0] sd_rd;
-wire   [3:0] sd_wr;
-wire   [3:0] sd_ack;
+assign sd_blk_cnt[4] = 6'd0;
+wire   [4:0] sd_rd;
+wire   [4:0] sd_wr;
+wire   [4:0] sd_ack;
 wire   [8:0] sd_buff_addr;
 wire   [7:0] sd_buff_dout;
-wire   [7:0] sd_buff_din[4];
+wire   [7:0] sd_buff_din[5];
 wire         sd_buff_wr;
 
 wire         bk_ena;
 wire         bk_loading;
 wire         bk_busy;
 
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(4), .BLKSZ(2)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(5), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -228,7 +231,7 @@ wire        ce_pix;
 wire        hblank, vblank, hsync, vsync, vga_de_core;
 wire  [7:0] vga_r_core, vga_g_core, vga_b_core;
 wire [15:0] audio_l, audio_r;
-wire        led_red, led_yellow, led_green, led_fdd0, led_fdd1, led_hd;
+wire        led_red, led_yellow, led_green, led_fdd0, led_fdd1, led_hd, led_cf;
 
 wire  [4:0] sys_nvram_raddr;
 wire  [7:0] sys_nvram_rdata;
@@ -301,6 +304,7 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.beeper_hz      (status[19] ? 16'd0 : 16'd2400),
 	.rs232_en       (status[7]),
 	.sasi_en        (status[14]),
+	.cf_en          (status[22]),
 	.cart_nvram_en  ({status[13], status[12]}),
 	.sys_nvram_en   (~status[15]),
 	.ram_cfg        (ram_cfg),
@@ -349,6 +353,13 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.sd_buff_din2   (sd_buff_din[2]),
 	.sd_buff_wr     (sd_buff_wr),
 
+	.cf_img_mounted (img_mounted[4]),
+	.cf_sd_lba      (sd_lba[4]),
+	.cf_sd_rd       (sd_rd[4]),
+	.cf_sd_wr       (sd_wr[4]),
+	.cf_sd_ack      (sd_ack[4]),
+	.cf_sd_buff_din (sd_buff_din[4]),
+
 	.ext_int        (4'b0000),
 	.ext_drq        (2'b00),
 	.tmrin          (2'b00),
@@ -372,6 +383,7 @@ mindset_top #(.USE_EXT_RAM(1'b1)) mindset
 	.led_fdd0       (led_fdd0),
 	.led_fdd1       (led_fdd1),
 	.led_hd         (led_hd),
+	.led_cf         (led_cf),
 
 	.dbg_bus_addr     (),
 	.dbg_bus_data     (),
@@ -451,7 +463,7 @@ assign AUDIO_L = audio_l;
 assign AUDIO_R = audio_r;
 
 assign LED_USER  = led_red | led_yellow | led_green | ioctl_download;
-assign LED_DISK  = {1'b1, led_fdd0 | led_fdd1 | led_hd | bk_busy};
+assign LED_DISK  = {1'b1, led_fdd0 | led_fdd1 | led_hd | led_cf | bk_busy};
 assign LED_POWER = {1'b1, ~reset};
 
 endmodule

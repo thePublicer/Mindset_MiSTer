@@ -96,6 +96,7 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 ### Drives & Expansion Modules
 - `--floppy-a <file>` / `--floppy-b <file>` / `--floppy-a-ro` / `--floppy-b-ro`: Mount raw `.IMG`/`.DSK` or ImageDisk `.IMD` floppy images; writes to raw `.IMG`/`.DSK` floppies persist on exit unless write-protected (`--floppy-a-ro` / `--floppy-b-ro`), while `.IMD` archives are never overwritten
 - `--hd <file>` / `--hd-ro`: Mount a raw `.HDV`/`.IMG` SASI hard disk image as Drive `C:` (auto-enables Slot 2 SASI; auto-detects 10 MB ST-412 / 20 MB HH-725 / 57 MB; persists writes on exit unless `--hd-ro`)
+- `--cf <file>` / `--cf-ro`: Put a raw CompactFlash card image in the Slot 4 CompactFlash module (needs the XTIDE Universal BIOS cartridge as `--cart1` or `--cart2`; writes persist on exit; with `--cf-ro` writes fail)
 - `--cart1 <file>` / `--cart1-lo <lo[,lo2]> --cart1-hi <hi[,hi2]>` / `--cart1-nvram` / `--cart1-nvram-file <file>`: Load Left Cart 1 (`0x80000–0x9FFFF`, up to 128 KB flat or comma-separated split even/odd EPROMs) and/or enable writable NVRAM (`0x80000` 64 KB pure or `0x90000` 4 KB hybrid; `--cart1-nvram-file` auto-enables NVRAM and loads/saves it on disk)
 - `--cart2 <file>` / `--cart2-lo <lo[,lo2]> --cart2-hi <hi[,hi2]>` / `--cart2-nvram` / `--cart2-nvram-file <file>`: Load Right Cart 2 (`0xC0000–0xDFFFF`, up to 128 KB flat or comma-separated split even/odd EPROMs, e.g. Video Titler v1.06) and/or enable writable NVRAM (`0xC0000` 32 KB pure or `0xD0000` 4 KB hybrid; `--cart2-nvram-file` auto-enables NVRAM and loads/saves it on disk)
 - `--mouse-port <a|b>`: Select Mindset controller port for mouse (`b` default: Mouse on Port B, Joystick on A; `a`: Mouse on Port A, Joystick on B for `MOUSE.EXE`)
@@ -109,7 +110,7 @@ To exit System Configuration and boot, press **`Alt+F12`** or **`Ctrl+Shift+A`**
 - `--no-audio` / `--audio-rate <Hz>` / `--beeper-hz <Hz>` / `--wav <out.wav>`: Disable live audio, select sample rate (default `48000`), set System MCU `P2.5` on-board beeper pitch (default `2400`, `0` silences), or record stereo 16-bit PCM WAV
 - `--record <out.avi|mp4>` (alias `--video`): Record `752×480` video at exact NTSC `59.94 fps` (`60000/1001`) + synchronized 16-bit stereo PCM audio (including active `--composite` filter). `.avi` writes natively with zero external dependencies; `.mp4`, `.mkv`, `.mov`, `.webm`, and `.gif` automatically transcode via `ffmpeg` on close (falling back to `.avi` if `ffmpeg` is not installed)
 - `--cycles <N>` / `--frames <N>` / `--stop-on-hlt` / `--screenshot <out.png>` / `--trace <out.vcd>`: Headless simulation limits and output capture
-- `--log-io`, `--log-fdc`, `--log-pcb`, `--log-vdp`, `--log-gcp`, `--log-snd`, `--log-rs232`, `--log-sasi`: Print subsystem I/O and diagnostic traces to stdout
+- `--log-io`, `--log-fdc`, `--log-pcb`, `--log-vdp`, `--log-gcp`, `--log-snd`, `--log-rs232`, `--log-sasi`, `--log-cf`: Print subsystem I/O and diagnostic traces to stdout
 
 ## SDL2 Input & Simulator Hotkeys
 
@@ -140,7 +141,7 @@ make -C sim lint
 # Build Verilator C++ simulator
 make -C sim sim
 
-# Run full verification suite (lint + 53 cocotb unit/system tests + 26 pytest tests)
+# Run full verification suite (lint + 61 cocotb unit/system tests + 27 pytest tests)
 make -C sim test
 ```
 

@@ -34,6 +34,9 @@ async def load_rom_and_boot(
     dut.beeper_hz.value = 2400
     dut.rs232_en.value = 1
     dut.sasi_en.value = 1
+    dut.cf_en.value = 1
+    dut.cf_img_mounted.value = 0
+    dut.cf_sd_ack.value = 0
     dut.cart_nvram_en.value = cart_nvram_en
     dut.sys_nvram_en.value = sys_nvram_en
     dut.ram_cfg.value = ram_cfg

@@ -53,6 +53,7 @@ open("boot.rom", "wb").write(out)
 - **Mount Floppy A: / B:** (`IMG` / `DSK` floppy disk images)
 - **Mount Hard Disk C:** (`HDV` / `IMG` raw 10 MB / 20 MB HH-725 / 57 MB SASI hard disk images)
 - **Mount NVRAM Image:** (`SAV` / `NVR` on `VD3`: 512 B or 32 B for System MCU 32-byte NVRAM; 4,608 B adds Cart 1 4 KB hybrid NVRAM; 8,704 B adds Cart 1 + Cart 2 4 KB hybrid NVRAM; auto-loads on mount)
+- **Mount CompactFlash Card:** (`IMG` / `HDV` / `VHD` raw card image on `VD4`, for the XTIDE Universal BIOS cartridge)
 - **Save NVRAM:** (appears when an NVRAM image is mounted on `VD3`) writes current NVRAM back to SD
 - **Load Cart 1 (Left) / Cart 2 (Right):** (`ROM` / `BIN` front cartridge images up to 128 KB, e.g. Mindset Hard Disk BIOS v1.02 or Video Titler v1.06)
 - **Hardware** *(optional expansion modules default to Disabled; System NVRAM defaults to Battery / Auto-Boot)*:
@@ -61,6 +62,7 @@ open("boot.rom", "wb").write(out)
   - Stereo Sound Module (`Disabled` / `Enabled`)
   - RS-232 Serial Module (`Disabled` / `Enabled`)
   - SASI Hard Disk (`Disabled` / `Enabled`)
+  - CompactFlash (XTIDE) (`Disabled` / `Enabled`)
   - Cart 1 NVRAM (`Disabled` / `Enabled`)
   - Cart 2 NVRAM (`Disabled` / `Enabled`)
   - System NVRAM (`Battery (Auto-Boot)` / `Power Fail`) — syncs live MiSTer `hps_io` RTC and skips the red `Power Fail` halt on cold boot
@@ -145,6 +147,21 @@ Two Mindset Hard Disk Cart 1 ROM sets exist (interleaved from `LO` even / `HI` o
   - On `Mindset_MiSTer`, [`mindset_sasi_hd.sv`](../rtl/mindset_sasi_hd.sv) uses direct 21-bit LBA addressing and keeps the mounted image capacity across resets, so **`1410SAME.EXE` is not required** to boot `C:`—and it is **100% compatible** if invoked from `AUTOEXEC.BAT`.
 - **MS-DOS 2.11Z standalone `C:` boot partition size (<= 16 MB / 4 KB clusters)**:
   - `HFORMAT`'s VBR loads `IO.SYS` + `MSDOS.SYS` sequentially starting at `0060:0000` (`0x0600`) in whole clusters. Keeping the bootable MS-DOS 2.11Z FAT12 partition at **<= 480 cylinders (~16 MB, 8 sectors/cluster = 4 KB clusters)** keeps `IO.SYS` + `MSDOS.SYS` within `0x0600–0x75FF` (below the VBR at `0x7C00`) so the system cold-boots reliably directly from `C:` with no floppy in `A:`. A >16 MB FAT12 partition forces 8 KB clusters, pushing `MSDOS.SYS` up to `0x85FF` and overwriting the running VBR at `0x7C00` during boot.
+
+## CompactFlash Card (XTIDE Universal BIOS)
+
+Slot 4 can hold a CompactFlash module. No real Mindset had one: it is there for the Mindset version of
+[XTIDE Universal BIOS](https://github.com/thePublicer/XTIDE_Mindset), which is a cartridge (`xub_mindset.bin`,
+16 KB) and works on both the M1001 and the Mindset II.
+
+- **Simulator**: `./sim/build/Vmindset_top --gui --bios boot.rom --cart1 xub_mindset.bin --cf card.img`
+- **MiSTer FPGA**: set **Hardware → CompactFlash (XTIDE)** to **`Enabled`**, load `xub_mindset.bin` as Cart 1,
+  mount the image with **Mount CompactFlash Card** and reset the core.
+
+The card image is raw, of any size up to 128 GB. The card reports 16 heads and 63 sectors per track, as real
+ones do, so the boot sectors must be made for that geometry. An image of a SASI disk (17 sectors per track)
+does not boot from the card. Partition and format a blank image under DOS with the cartridge in place.
+Mounting a card while the machine runs is like swapping a real one: reset afterwards.
 
 ## Battery-Backed System NVRAM & RTC
 

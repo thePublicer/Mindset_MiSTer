@@ -19,6 +19,7 @@ The Mindset MiSTer core implements both the **1984 Mindset M1001** and **1986 Mi
 - **Storage & Expansion**:
   - **Intel `i8272A` (µPD765A) Floppy Disk Controller** (`rtl/i8272_fdc.sv`, `0x8050–0x8062`): Dual virtual drives (`Floppy A:` / `Floppy B:`) via MiSTer `hps_io` (`VD0`/`VD1`, `BLKSZ=2`), auto-detecting single-sided (160/180 KB, Vyper Track 0 10-sector / Sector 12, and Odesta Chess 7.0 Track 0 high-bit `0x82`/`0x83` sector IDs), double-sided (320/360/720 KB, GW-BASIC `369,664`-byte 360 KB + Track 40 `R=0x90`, 1.2/1.44 MB), and mixed-sector `MINDIMD1` images (`128–1024 B` sectors `N=0..3` & arbitrary `(C,H,R,N)` IDs, automatically decoded from ImageDisk `.IMD` in the Verilator simulator)
   - **Optional SASI Hard Disk Module** (`rtl/mindset_sasi_hd.sv`, Slot 2 `0x8100–0x813F`, ID `0xEF`): Mindset SASI expansion adapter + Xebec S1410 controller on MiSTer `hps_io` (`VD2`, `Hard Disk C:`), auto-detecting Type 0 (`306×4×17` 10 MB ST-412), Type 2 (`612×4×17` 20 MB Microscience HH-725), and Type 3 (`841×8×17` 57 MB) geometries with 80186 DMA1 sector transfers
+  - **Optional CompactFlash Module** (`rtl/mindset_cf.sv`, Slot 4 `0x8180–0x81BF`, ID `0x9D`): not a historical module; XT-CF registers (ATA registers on even ports, alternate status / device control at `+0x1C`) for the Mindset version of [XTIDE Universal BIOS](https://github.com/thePublicer/XTIDE_Mindset), on MiSTer `hps_io` (`VD4`). 8-bit PIO without interrupts or DMA, LBA28 and CHS, one sector per `READ/WRITE MULTIPLE` block
   - **IBM PC Hardware I/O Trap** (`rtl/mindset_iotrap.sv`, `0x0000–0x7FFF`, `0x8040` DMA1 FIFO, `0x8044`/`0x804C` enable/disable, `0x8048` IRQ/NMI clear): writes raise `INT0`, while reads also raise `NMI` (`INT 02h`) + 80186 `DHLT` once DMA1 drains the FIFO so trapped PC port reads return emulated values in `AX`
   - **Optional RS-232 Serial Module** (`rtl/mindset_rs232.sv`, Slot 1 `0x80C0–0x80FF`, ID `0x73`/`0xF3`): INS8250-compatible UART wired to 80186 `INT0` IRQ and MiSTer `UART_*` (plus TCP/loopback bridge in simulator)
   - **Dual Front Cartridge Slots**: Left Cart 1 (`0x80000–0x9FFFF`, up to 128 KB ROM or 64 KB pure NVRAM + `0x90000` 4 KB hybrid NVRAM) and Right Cart 2 (`0xC0000–0xDFFFF`, up to 128 KB ROM or 32 KB pure NVRAM + `0xD0000` 4 KB hybrid NVRAM); DDR3-backed on DE10-Nano
@@ -41,6 +42,7 @@ The Mindset MiSTer core implements both the **1984 Mindset M1001** and **1986 Mi
 | Slot 0 | `0x8080–0x80BF` | `0x13` | Stereo Sound Module (`i8042` @ 12 MHz) |
 | Slot 1 | `0x80C0–0x80FF` | `0x73` / `0xF3` | RS-232 Serial Module (INS8250, wired to `INT0`) |
 | Slot 2 | `0x8100–0x813F` | `0xEF` | SASI Hard Disk Adapter + Xebec S1410 (`C:`) |
+| Slot 4 | `0x8180–0x81BF` | `0x9D` | CompactFlash Module (XT-CF registers; not a historical module) |
 
 ## See Also
 

@@ -835,6 +835,62 @@ def test_sasi_hd_dma1_boot_cli(tmp_path):
     assert saved[512 + 510 : 512 + 512] == b"\x55\xAA"
 
 
+def test_cf_card_read_write(tmp_path):
+    """CompactFlash module: 8-bit mode, PIO read of LBA 0, write of LBA 1, and write-back of the image."""
+    card = tmp_path / "card.img"
+    sector0 = bytes((i * 7 + 3) & 0xFF for i in range(512))
+    card.write_bytes(sector0 + bytes(2047 * 512))
+
+    code = bytearray([0xFA, 0xFC, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0])  # cli; cld; ds=es=0
+
+    def command(op: int, lba: int = 0, feature: int = 0):
+        for port, val in ((0x8182, feature), (0x8184, 1), (0x8186, lba), (0x8188, 0), (0x818A, 0),
+                          (0x818C, 0xE0), (0x818E, op)):
+            code.extend(bytes([0xBA]) + struct.pack("<H", port) + bytes([0xB0, val, 0xEE]))
+
+    def wait_status(val: int):
+        # mov dx, 0x818E; in al, dx; cmp al, val; jne
+        code.extend(bytes([0xBA, 0x8E, 0x81, 0xEC, 0x3C, val, 0x75, 0xFB]))
+
+    wait_status(0x50)
+    command(0xEF, feature=0x01)
+    wait_status(0x50)
+    command(0x20)
+    wait_status(0x58)
+    # mov di, 0x7C00; mov cx, 512; mov dx, 0x8180; l: in al, dx; stosb; loop l
+    code.extend(bytes([0xBF, 0x00, 0x7C, 0xB9, 0x00, 0x02, 0xBA, 0x80, 0x81, 0xEC, 0xAA, 0xE2, 0xFC]))
+    wait_status(0x50)
+    code.extend(bytes([0xC7, 0x06, 0x00, 0x7C, 0x4F, 0x4B]))  # mov word [0x7C00], "OK"
+    command(0x30, lba=1)
+    wait_status(0x58)
+    # mov si, 0x7C00; mov cx, 512; mov dx, 0x8180; l: lodsb; out dx, al; loop l
+    code.extend(bytes([0xBE, 0x00, 0x7C, 0xB9, 0x00, 0x02, 0xBA, 0x80, 0x81, 0xAC, 0xEE, 0xE2, 0xFC]))
+    wait_status(0x50)
+    code.append(0xF4)
+
+    rom = bytearray(b"\x90" * 0x8000)
+    rom[0:len(code)] = code
+    rom[0x7FF0:0x7FF5] = bytes([0xEA, 0x00, 0x00, 0x00, 0xF8])
+    bios_path = tmp_path / "cf_bios.rom"
+    bios_path.write_bytes(bytes(rom))
+
+    args = [str(SIM_BIN), "--bios", str(bios_path), "--cf", str(card), "--log-cf", "--stop-on-hlt", "--cycles", "200000"]
+    res = subprocess.run(args, capture_output=True, text=True, check=True)
+    assert "halted=1" in res.stdout, res.stdout
+    assert "Inserted CompactFlash card:" in res.stdout, res.stdout
+    assert "CF SD RD" in res.stdout and "CF SD WR" in res.stdout, res.stdout
+    saved = card.read_bytes()
+    assert saved[:512] == sector0
+    assert saved[512:1024] == b"OK" + sector0[2:]
+    assert saved[1024:] == bytes(2046 * 512)
+
+    # Write-protected: the write fails, so the program waits forever and the image stays as it was
+    res = subprocess.run(args + ["--cf-ro"], capture_output=True, text=True, check=True)
+    assert "halted=0" in res.stdout, res.stdout
+    assert "Saved modified CompactFlash" not in res.stdout
+    assert card.read_bytes() == saved
+
+
 def test_verilator_sys_nvram_and_power_fail(tmp_path):
     """Verify Vmindset_top battery-backed NVRAM defaults, --nvram save/reload, and --power-fail."""
     # Minimal System i8042 ROM: wipe RAM[0x20..0x3F] = 0x01, JMP 0x100, reply to 0x80..0x9F

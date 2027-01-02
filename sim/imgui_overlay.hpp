@@ -66,6 +66,7 @@ struct UiState {
     bool stereo_en = false;
     bool rs232_en = false;
     bool sasi_en = false;
+    bool cf_en = false;
     bool sys_nvram_en = true;
     bool cart_loaded[2] = {false, false};
     bool cart_nvram_en[2] = {false, false};
@@ -78,6 +79,10 @@ struct UiState {
     size_t hd_size = 0;
     bool hd_ro = false;
     bool hd_dirty = false;
+    std::string cf_path;
+    size_t cf_size = 0;
+    bool cf_ro = false;
+    bool cf_dirty = false;
     std::string nvram_path;
     std::string cart_nvram_path[2];
 
@@ -90,6 +95,7 @@ struct UiState {
     bool *log_snd = nullptr;
     bool *log_rs232 = nullptr;
     bool *log_sasi = nullptr;
+    bool *log_cf = nullptr;
 
     // One-shot action requests consumed by sim_main
     bool req_reset = false;
@@ -343,6 +349,7 @@ private:
                 ImGui::TextDisabled("A: %s", ui.floppy_path[0].empty() ? "<empty>" : basename_cstr(ui.floppy_path[0]));
                 ImGui::TextDisabled("B: %s", ui.floppy_path[1].empty() ? "<empty>" : basename_cstr(ui.floppy_path[1]));
                 ImGui::TextDisabled("C: %s", ui.hd_path.empty() ? "<none>" : basename_cstr(ui.hd_path));
+                ImGui::TextDisabled("CF: %s", ui.cf_path.empty() ? "<none>" : basename_cstr(ui.cf_path));
                 ImGui::EndMenu();
             }
 
@@ -481,6 +488,13 @@ private:
                                     ui.hd_ro ? " [RO]" : "",
                                     ui.hd_dirty ? " [modified]" : "");
             }
+            ImGui::Text("CompactFlash card: %s", ui.cf_path.empty() ? "<none>" : ui.cf_path.c_str());
+            if (ui.cf_size > 0) {
+                ImGui::TextDisabled("  %.1f MB%s%s",
+                                    static_cast<double>(ui.cf_size) / (1024.0 * 1024.0),
+                                    ui.cf_ro ? " [RO]" : "",
+                                    ui.cf_dirty ? " [modified]" : "");
+            }
 
             for (int c = 0; c < 2; ++c) {
                 ImGui::Text("Cart %d: %s%s", c + 1,
@@ -513,6 +527,7 @@ private:
             ImGui::BulletText("Slot 0 Stereo Sound : %s", ui.stereo_en ? "Enabled" : "Disabled");
             ImGui::BulletText("Slot 1 RS-232 UART  : %s", ui.rs232_en  ? "Enabled" : "Disabled");
             ImGui::BulletText("Slot 2 SASI HD (C:) : %s", ui.sasi_en   ? "Enabled" : "Disabled");
+            ImGui::BulletText("Slot 4 CompactFlash : %s", ui.cf_en     ? "Enabled" : "Disabled");
             ImGui::BulletText("System NVRAM / RTC  : %s", ui.sys_nvram_en ? "Battery (Auto-Boot)" : "Power Fail");
             ImGui::BulletText("Mouse Port          : %s", ui.mouse_port_a ? "Port A (Joy on B)" : "Port B (Joy on A)");
             if (ImGui::Checkbox("Mouse on Port A (Joystick on B)", &ui.mouse_port_a)) {
@@ -527,6 +542,7 @@ private:
             if (ui.log_io)    ImGui::Checkbox("All I/O (--log-io)", ui.log_io);
             if (ui.log_fdc)   ImGui::Checkbox("Floppy FDC (--log-fdc)", ui.log_fdc);
             if (ui.log_sasi)  ImGui::Checkbox("SASI HD (--log-sasi)", ui.log_sasi);
+            if (ui.log_cf)    ImGui::Checkbox("CompactFlash (--log-cf)", ui.log_cf);
             if (ui.log_pcb)   ImGui::Checkbox("80186 PCB (--log-pcb)", ui.log_pcb);
             if (ui.log_vdp)   ImGui::Checkbox("VDP Video (--log-vdp)", ui.log_vdp);
             if (ui.log_snd)   ImGui::Checkbox("Sound MCU (--log-snd)", ui.log_snd);

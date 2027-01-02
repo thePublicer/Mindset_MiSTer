@@ -56,6 +56,7 @@ module mindset_top #(
     input  logic [15:0] beeper_hz,      // P2[5] buzzer pitch in Hz (0 = muted)
     input  logic        rs232_en,
     input  logic        sasi_en,
+    input  logic        cf_en,          // CompactFlash module in Slot 4 (for XTIDE Universal BIOS)
     input  logic [1:0]  cart_nvram_en,
     input  logic        sys_nvram_en,   // 1 = battery-backed System MCU NVRAM/RTC (skip Power Fail)
     input  logic [1:0]  ram_cfg,        // 0=Auto by BIOS, 1=256 KB, 2=512 KB
@@ -111,6 +112,14 @@ module mindset_top #(
     output logic [7:0]  sd_buff_din2,
     input  logic        sd_buff_wr,
 
+    // Slot 4 CompactFlash card (its own hps_io virtual drive; sd_buff_* above are shared)
+    input  logic        cf_img_mounted,
+    output logic [31:0] cf_sd_lba,
+    output logic        cf_sd_rd,
+    output logic        cf_sd_wr,
+    input  logic        cf_sd_ack,
+    output logic [7:0]  cf_sd_buff_din,
+
     // External interrupt / DMA / timer hooks (for peripherals & testbenches)
     input  logic [3:0]  ext_int,
     input  logic [1:0]  ext_drq,
@@ -138,6 +147,7 @@ module mindset_top #(
     output logic        led_fdd0,
     output logic        led_fdd1,
     output logic        led_hd,
+    output logic        led_cf,
 
     // Debug / simulation observation ports
     output logic [19:0] dbg_bus_addr,
@@ -983,6 +993,7 @@ module mindset_top #(
     //   0x8080 - 0x80BF : Slot 0 Stereo Sound Module (ID 0x13 or i8042)
     //   0x80C0 - 0x80FF : Slot 1 RS-232 Serial Module (ID 0x73/0xF3 or INS8250)
     //   0x8100 - 0x813F : Slot 2 SASI Hard Disk Module (ID 0xEF or Xebec S1410)
+    //   0x8180 - 0x81BF : Slot 4 CompactFlash Module (ID 0x9D or XT-CF registers)
     //   0x8200          : Mindset II display 64 KB half (W, bit 0: 1 = 0xB0000, 0 = 0xA0000; reads 0)
     //   0x8280 - 0x8283 : System MCU i8042 (umask16 0x00FF, a0 = addr[1])
     //   0x82A0 - 0x82A3 : On-board Sound MCU i8042 (umask16 0x00FF, a0 = addr[1])
@@ -1002,6 +1013,7 @@ module mindset_top #(
     logic slot0_io_sel;
     logic slot1_io_sel;
     logic slot2_io_sel;
+    logic slot4_io_sel;
     logic disp_64k_sel;
     logic syscpu_io_sel;
     logic sndcpu_io_sel;
@@ -1023,6 +1035,7 @@ module mindset_top #(
     assign slot0_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_10);
     assign slot1_io_sel    = (io_bus_addr[15:6] == 10'b1000_0000_11);
     assign slot2_io_sel    = (io_bus_addr[15:6] == 10'b1000_0001_00);
+    assign slot4_io_sel    = (io_bus_addr[15:6] == 10'b1000_0001_10);
     assign disp_64k_sel    = (io_bus_addr[15:1] == 15'h4100);
     assign syscpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1000_00);
     assign sndcpu_io_sel   = (io_bus_addr[15:2] == 14'b1000_0010_1010_00);
@@ -1044,6 +1057,9 @@ module mindset_top #(
 
     logic        sasi_host_rd, sasi_host_wr;
     logic [7:0]  sasi_host_rdata;
+
+    logic        cf_host_rd, cf_host_wr;
+    logic [7:0]  cf_host_rdata;
 
     logic        syscpu_host_rd, syscpu_host_wr;
     logic        snd_ob_rd,      snd_ob_wr;
@@ -1072,6 +1088,9 @@ module mindset_top #(
 
     assign sasi_host_rd   = io_start && slot2_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
     assign sasi_host_wr   = io_start && slot2_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
+
+    assign cf_host_rd     = io_start && slot4_io_sel  && !io_bus_wr_en && io_bus_bytesel[0];
+    assign cf_host_wr     = io_start && slot4_io_sel  &&  io_bus_wr_en && io_bus_bytesel[0];
 
     assign syscpu_host_rd = io_start && syscpu_io_sel && !io_bus_wr_en && io_bus_bytesel[0];
     assign syscpu_host_wr = io_start && syscpu_io_sel &&  io_bus_wr_en && io_bus_bytesel[0];
@@ -1194,6 +1213,8 @@ module mindset_top #(
                     io_fast_rdata_r <= {8'h00, rs232_host_rdata};
                 else if (slot2_io_sel)
                     io_fast_rdata_r <= {8'h00, sasi_host_rdata};
+                else if (slot4_io_sel)
+                    io_fast_rdata_r <= {8'h00, cf_host_rdata};
                 else
                     io_fast_rdata_r <= 16'h0000;
 
@@ -1671,6 +1692,33 @@ module mindset_top #(
         .sd_buff_din    (sd_buff_din2),
         .sd_buff_wr     (sd_buff_wr),
         .led_hd         (led_hd)
+    );
+
+    // -------------------------------------------------------------------------
+    // Optional Slot 4 CompactFlash Module (XT-CF registers, 0x8180 - 0x81BF, ID 0x9D)
+    // -------------------------------------------------------------------------
+    mindset_cf cf (
+        .clk            (clk_sys),
+        .reset          (cpu_reset),
+        .cf_en          (cf_en),
+        .module_id_mode (module_id_mode),
+        .host_rd        (cf_host_rd),
+        .host_wr        (cf_host_wr),
+        .reg_addr       (io_bus_addr[5:1]),
+        .host_wdata     (io_bus_wdata[7:0]),
+        .host_rdata     (cf_host_rdata),
+        .img_mounted    (cf_img_mounted),
+        .img_readonly   (img_readonly),
+        .img_size       (img_size),
+        .sd_lba         (cf_sd_lba),
+        .sd_rd          (cf_sd_rd),
+        .sd_wr          (cf_sd_wr),
+        .sd_ack         (cf_sd_ack),
+        .sd_buff_addr   (sd_buff_addr),
+        .sd_buff_dout   (sd_buff_dout),
+        .sd_buff_din    (cf_sd_buff_din),
+        .sd_buff_wr     (sd_buff_wr),
+        .led_cf         (led_cf)
     );
 
 endmodule

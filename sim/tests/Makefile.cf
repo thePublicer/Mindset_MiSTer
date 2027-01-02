@@ -1,0 +1,10 @@
+include tests/common.mk
+
+VERILOG_SOURCES := $(RTL_DIR)/mindset_cf.sv
+TOPLEVEL := mindset_cf
+MODULE := test_cf
+EXTRA_ARGS := -Wall -Wno-GENUNNAMED
+SIM_BUILD := tests/sim_build_cf
+COCOTB_RESULTS_FILE := tests/results_cf.xml
+
+include $(COCOTB_MAKEFILES)/Makefile.sim
